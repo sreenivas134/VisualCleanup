@@ -7,6 +7,8 @@ import {
   FolderSync,
   Undo2,
   Trash2,
+  Settings,
+  HelpCircle,
   X,
 } from "lucide-react";
 import { formatBytes, shortFolderName } from "./lib/format";
@@ -17,10 +19,14 @@ import { HomeDropzone } from "./components/HomeDropzone";
 import { Sidebar } from "./components/Sidebar";
 import { OverviewDashboard } from "./components/OverviewDashboard";
 import { WorkspaceFeed } from "./components/WorkspaceFeed";
+import { DuplicateFoldersView } from "./components/DuplicateFoldersView";
+import { ClutterView } from "./components/ClutterView";
 import { RightInspector } from "./components/RightInspector";
 import { ComparisonModal } from "./components/ComparisonModal";
 import { CleanupDrawer } from "./components/CleanupDrawer";
 import { QuarantineView } from "./components/QuarantineView";
+import { SettingsModal } from "./components/SettingsModal";
+import { ShortcutsModal } from "./components/ShortcutsModal";
 
 export function App() {
   const {
@@ -30,11 +36,14 @@ export function App() {
     searchQuery,
     inspectorOpen,
     markedIds,
+    markedClutterIds,
     ignoredGroupIds,
     undoStack,
     focusedGroupId,
     compareGroupId,
     cleanupDrawerOpen,
+    settingsOpen,
+    shortcutsOpen,
     init,
     resetToHome,
     setSearchQuery,
@@ -44,6 +53,8 @@ export function App() {
     undoSelection,
     openCompare,
     setCleanupDrawerOpen,
+    setSettingsOpen,
+    setShortcutsOpen,
   } = useAppStore();
 
   const [renderedTheme, setRenderedTheme] = useState<"light" | "dark">(() => getResolvedScheme());
@@ -52,7 +63,7 @@ export function App() {
     void init();
   }, [init]);
 
-  // Global keyboard shortcuts (Spacebar compare, Cmd/Ctrl+Z undo, 1-9 toggle copy, I inspector)
+  // Global keyboard shortcuts
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       const target = e.target as HTMLElement | null;
@@ -62,7 +73,13 @@ export function App() {
           target.tagName === "TEXTAREA" ||
           target.tagName === "SELECT" ||
           target.isContentEditable);
-      if (typing || compareGroupId || cleanupDrawerOpen) return;
+      if (typing || compareGroupId || cleanupDrawerOpen || settingsOpen || shortcutsOpen) return;
+
+      if (e.key === "?") {
+        e.preventDefault();
+        setShortcutsOpen(true);
+        return;
+      }
 
       if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "z") {
         e.preventDefault();
@@ -87,7 +104,7 @@ export function App() {
       if (/^[1-9]$/.test(e.key) && focusedGroupId && result) {
         const g = result.groups.find((gr) => gr.id === focusedGroupId);
         const idx = Number(e.key) - 1;
-        if (g && g.items[idx]) {
+        if (g && g.items[idx] && !g.items[idx].isProtected) {
           e.preventDefault();
           toggleItemMarked(g.items[idx].id);
         }
@@ -101,24 +118,32 @@ export function App() {
     focusedGroupId,
     compareGroupId,
     cleanupDrawerOpen,
+    settingsOpen,
+    shortcutsOpen,
     undoSelection,
     openCompare,
     toggleInspector,
     toggleItemMarked,
+    setShortcutsOpen,
   ]);
 
-  // Live selection metrics for bottom Floating Action Dock
+  // Live selection metrics for bottom Floating Action Dock (duplicates + clutter)
   const selectionStats = useMemo(() => {
-    if (!result) return { count: 0, bytes: 0, exact: 0, compressed: 0, similar: 0 };
+    if (!result) {
+      return { count: 0, bytes: 0, exact: 0, compressed: 0, similar: 0, clutter: 0 };
+    }
     let count = 0;
     let bytes = 0;
     let exact = 0;
     let compressed = 0;
     let similar = 0;
+    let clutter = 0;
+    const seen = new Set<string>();
+
     for (const g of result.groups) {
       if (ignoredGroupIds[g.id]) continue;
       for (const item of g.items) {
-        if (markedIds[item.id]) {
+        if (markedIds[item.id] && !item.isProtected && seen.add(item.path)) {
           count += 1;
           bytes += item.size;
           if (g.matchKind === "exact") exact += 1;
@@ -127,11 +152,24 @@ export function App() {
         }
       }
     }
-    return { count, bytes, exact, compressed, similar };
-  }, [result, markedIds, ignoredGroupIds]);
+
+    for (const c of result.clutterItems ?? []) {
+      if (markedClutterIds[c.id] && !c.isProtected && seen.add(c.path)) {
+        count += 1;
+        clutter += 1;
+        bytes += c.size;
+      }
+    }
+
+    return { count, bytes, exact, compressed, similar, clutter };
+  }, [result, markedIds, markedClutterIds, ignoredGroupIds]);
 
   const showWorkspace = !!result && !scanning;
   const showStandaloneQuarantine = !showWorkspace && activeBucket === "quarantine";
+  const showRightInspector =
+    showWorkspace &&
+    inspectorOpen &&
+    (activeBucket === "exact" || activeBucket === "compressed" || activeBucket === "similar");
 
   return (
     <div className="h-screen w-screen flex flex-col overflow-hidden">
@@ -174,7 +212,7 @@ export function App() {
           )}
         </div>
 
-        {/* Center Search Input (when viewing workspace) */}
+        {/* Center Search Input */}
         {showWorkspace && (
           <div className="flex-1 max-w-md relative">
             <Search
@@ -207,23 +245,46 @@ export function App() {
         )}
 
         {/* Right Controls */}
-        <div className="flex items-center gap-2 shrink-0">
-          {showWorkspace && activeBucket !== "overview" && activeBucket !== "quarantine" && (
-            <button
-              type="button"
-              onClick={toggleInspector}
-              className="p-2 rounded-lg border cursor-pointer transition-colors"
-              style={{
-                background: inspectorOpen ? "var(--exact-bg)" : "transparent",
-                borderColor: inspectorOpen ? "var(--exact-border)" : "var(--border-subtle)",
-                color: inspectorOpen ? "var(--exact-fg)" : "var(--text-secondary)",
-              }}
-              title="Toggle Inspector panel (I)"
-              aria-label="Toggle Inspector panel"
-            >
-              <PanelRight className="w-4 h-4" />
-            </button>
-          )}
+        <div className="flex items-center gap-1.5 shrink-0">
+          {showWorkspace &&
+            (activeBucket === "exact" ||
+              activeBucket === "compressed" ||
+              activeBucket === "similar") && (
+              <button
+                type="button"
+                onClick={toggleInspector}
+                className="p-2 rounded-lg border cursor-pointer transition-colors"
+                style={{
+                  background: inspectorOpen ? "var(--exact-bg)" : "transparent",
+                  borderColor: inspectorOpen ? "var(--exact-border)" : "var(--border-subtle)",
+                  color: inspectorOpen ? "var(--exact-fg)" : "var(--text-secondary)",
+                }}
+                title="Toggle Inspector panel (I)"
+                aria-label="Toggle Inspector panel"
+              >
+                <PanelRight className="w-4 h-4" />
+              </button>
+            )}
+          <button
+            type="button"
+            onClick={() => setShortcutsOpen(true)}
+            className="p-2 rounded-lg border cursor-pointer transition-colors"
+            style={{ borderColor: "var(--border-subtle)", color: "var(--text-secondary)" }}
+            title="Keyboard shortcuts (?)"
+            aria-label="Keyboard shortcuts"
+          >
+            <HelpCircle className="w-4 h-4" />
+          </button>
+          <button
+            type="button"
+            onClick={() => setSettingsOpen(true)}
+            className="p-2 rounded-lg border cursor-pointer transition-colors"
+            style={{ borderColor: "var(--border-subtle)", color: "var(--text-secondary)" }}
+            title="Settings & Cache Manager"
+            aria-label="Settings and Cache Manager"
+          >
+            <Settings className="w-4 h-4" />
+          </button>
           <button
             type="button"
             onClick={() => setRenderedTheme(toggleColorScheme())}
@@ -244,12 +305,16 @@ export function App() {
             <Sidebar />
             {activeBucket === "overview" ? (
               <OverviewDashboard />
+            ) : activeBucket === "folders" ? (
+              <DuplicateFoldersView />
+            ) : activeBucket === "clutter" ? (
+              <ClutterView />
             ) : activeBucket === "quarantine" ? (
               <QuarantineView />
             ) : (
               <>
                 <WorkspaceFeed />
-                {inspectorOpen && <RightInspector />}
+                {showRightInspector && <RightInspector />}
               </>
             )}
 
@@ -264,12 +329,11 @@ export function App() {
                   }}
                 >
                   <div className="flex items-center gap-3 text-xs tabular-nums">
-                    <span className="font-semibold">
-                      {selectionStats.count} marked
-                    </span>
+                    <span className="font-semibold">{selectionStats.count} marked</span>
                     <span className="hidden sm:inline" style={{ color: "var(--text-secondary)" }}>
                       ({selectionStats.exact} Exact · {selectionStats.compressed} Compressed
-                      {selectionStats.similar > 0 ? ` · ${selectionStats.similar} Similar` : ""})
+                      {selectionStats.similar > 0 ? ` · ${selectionStats.similar} Similar` : ""}
+                      {selectionStats.clutter > 0 ? ` · ${selectionStats.clutter} Clutter` : ""})
                     </span>
                     <span
                       className="px-2 py-0.5 rounded-md font-bold"
@@ -339,6 +403,8 @@ export function App() {
       {/* Native <dialog> Modals */}
       <ComparisonModal />
       <CleanupDrawer />
+      <SettingsModal onThemeChange={() => setRenderedTheme(getResolvedScheme())} />
+      <ShortcutsModal />
     </div>
   );
 }

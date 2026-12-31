@@ -8,6 +8,8 @@ import {
   FileText,
   Layers,
   FolderOpen,
+  Folders,
+  Flame,
   ArchiveRestore,
 } from "lucide-react";
 import { formatBytes } from "../lib/format";
@@ -67,6 +69,20 @@ export function Sidebar() {
       count: stats?.similarGroups ?? 0,
       bytes: stats?.similarReclaimableBytes ?? 0,
       accent: "var(--similar-fg)",
+    },
+    {
+      id: "folders",
+      label: "Duplicate Folders",
+      icon: Folders,
+      count: stats?.duplicateFolderGroups ?? 0,
+      accent: "var(--exact-fg)",
+    },
+    {
+      id: "clutter",
+      label: "Smart Clutter",
+      icon: Flame,
+      count: stats?.clutterItemsCount ?? 0,
+      accent: "var(--brand-orbit)",
     },
   ];
 

@@ -1,5 +1,5 @@
 use std::collections::{HashMap, HashSet};
-use std::fs::File;
+use std::fs::{File, Metadata};
 use std::io::{BufReader, Read};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -53,8 +53,86 @@ pub fn is_junk_dir(name: &str) -> bool {
     SYSTEM_JUNK_DIRS.contains(&lower.as_str())
 }
 
+/// Detect cloud-only placeholder stubs (iCloud Drive dataless files on macOS,
+/// OneDrive/Dropbox Recall-on-Data-Access files on Windows) so scanning never
+/// triggers gigabytes of unwanted cloud downloads.
+pub fn is_cloud_placeholder(path: &Path, md: &Metadata) -> bool {
+    if let Some(name) = path.file_name().and_then(|n| n.to_str()) {
+        let lower = name.to_lowercase();
+        if lower.ends_with(".icloud") || lower.ends_with(".gdoc") || lower.ends_with(".gsheet") {
+            return true;
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    {
+        use std::os::macos::fs::MetadataExt;
+        // SF_DATALESS = 0x40000000 on APFS / macOS FileProvider / iCloud Drive
+        const SF_DATALESS: u32 = 0x4000_0000;
+        if (md.st_flags() & SF_DATALESS) != 0 {
+            return true;
+        }
+    }
+
+    #[cfg(target_os = "windows")]
+    {
+        use std::os::windows::fs::MetadataExt;
+        const FILE_ATTRIBUTE_OFFLINE: u32 = 0x0000_1000;
+        const FILE_ATTRIBUTE_RECALL_ON_OPEN: u32 = 0x0004_0000;
+        const FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS: u32 = 0x0040_0000;
+        let attrs = md.file_attributes();
+        if (attrs
+            & (FILE_ATTRIBUTE_OFFLINE
+                | FILE_ATTRIBUTE_RECALL_ON_OPEN
+                | FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS))
+            != 0
+        {
+            return true;
+        }
+    }
+
+    let _ = md;
+    false
+}
+
+/// Match user-supplied exclusion patterns (supports simple `*` wildcard or path substring).
+pub fn matches_exclude_pattern(rel_path: &str, file_name: &str, patterns: &[String]) -> bool {
+    if patterns.is_empty() {
+        return false;
+    }
+    let rel_lower = rel_path.to_lowercase();
+    let name_lower = file_name.to_lowercase();
+
+    for raw in patterns {
+        let pat = raw.trim().to_lowercase();
+        if pat.is_empty() {
+            continue;
+        }
+        if let Some(ext_pat) = pat.strip_prefix("*.") {
+            if name_lower.ends_with(&format!(".{ext_pat}")) {
+                return true;
+            }
+        } else if pat.contains('*') {
+            let parts: Vec<&str> = pat.split('*').filter(|s| !s.is_empty()).collect();
+            if parts.iter().all(|part| rel_lower.contains(part)) {
+                return true;
+            }
+        } else if rel_lower.contains(&pat) || name_lower.contains(&pat) {
+            return true;
+        }
+    }
+    false
+}
+
+pub fn path_is_under_protected(path: &Path, protected_roots: &[PathBuf]) -> bool {
+    if protected_roots.is_empty() {
+        return false;
+    }
+    let canon = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+    protected_roots.iter().any(|pr| canon.starts_with(pr))
+}
+
 pub fn classify_file(path: &Path, ext_lower: &str) -> (MediaCategory, String) {
-    // Fast magic-byte header sniff (first 64 bytes)
     if let Ok(mut f) = File::open(path) {
         let mut buf = [0u8; 64];
         if let Ok(n) = f.read(&mut buf) {
@@ -132,6 +210,7 @@ pub struct WalkOutput {
     pub files: Vec<ScannedFile>,
     pub folders_scanned: usize,
     pub skipped_unreadable: usize,
+    pub skipped_cloud_placeholders: usize,
 }
 
 pub fn walk_roots<F>(
@@ -146,6 +225,16 @@ where
     let mut seen_canonical: HashSet<PathBuf> = HashSet::new();
     let folders_scanned = AtomicUsize::new(0);
     let skipped_unreadable = AtomicUsize::new(0);
+    let skipped_cloud_placeholders = AtomicUsize::new(0);
+
+    let protected_canon: Vec<PathBuf> = config
+        .protected_roots
+        .iter()
+        .map(|r| {
+            let p = PathBuf::from(r);
+            std::fs::canonicalize(&p).unwrap_or(p)
+        })
+        .collect();
 
     for root_str in &config.roots {
         if cancel_flag.load(Ordering::Relaxed) {
@@ -199,7 +288,7 @@ where
 
             let path = entry.path();
             let canonical = std::fs::canonicalize(&path).unwrap_or_else(|_| path.clone());
-            if !seen_canonical.insert(canonical) {
+            if !seen_canonical.insert(canonical.clone()) {
                 continue;
             }
 
@@ -211,8 +300,32 @@ where
                 }
             };
 
+            if config.skip_cloud_placeholders && is_cloud_placeholder(&path, &md) {
+                skipped_cloud_placeholders.fetch_add(1, Ordering::Relaxed);
+                continue;
+            }
+
             let size = md.len();
             if size < config.min_file_size_bytes {
+                continue;
+            }
+            if let Some(max_sz) = config.max_file_size_bytes {
+                if max_sz > 0 && size > max_sz {
+                    continue;
+                }
+            }
+
+            let file_name = path
+                .file_name()
+                .map(|n| n.to_string_lossy().to_string())
+                .unwrap_or_default();
+            let rel_path = path
+                .strip_prefix(&root_path)
+                .unwrap_or(&path)
+                .to_string_lossy()
+                .replace('\\', "/");
+
+            if matches_exclude_pattern(&rel_path, &file_name, &config.exclude_patterns) {
                 continue;
             }
 
@@ -230,10 +343,6 @@ where
                 .map(|d| d.as_millis() as i64)
                 .unwrap_or(mtime_ms);
 
-            let file_name = path
-                .file_name()
-                .map(|n| n.to_string_lossy().to_string())
-                .unwrap_or_default();
             let extension = path
                 .extension()
                 .map(|e| e.to_string_lossy().to_lowercase())
@@ -241,11 +350,6 @@ where
 
             let (category, format_label) = classify_file(&path, &extension);
 
-            let rel_path = path
-                .strip_prefix(&root_path)
-                .unwrap_or(&path)
-                .to_string_lossy()
-                .replace('\\', "/");
             let parent_rel = Path::new(&rel_path)
                 .parent()
                 .map(|p| p.to_string_lossy().replace('\\', "/"))
@@ -253,6 +357,7 @@ where
 
             let mut meta = MediaMetadata::default();
             meta.format_label = format_label;
+            let is_protected = protected_canon.iter().any(|pr| canonical.starts_with(pr));
 
             files.push(ScannedFile {
                 id: uuid::Uuid::new_v4().to_string(),
@@ -272,6 +377,8 @@ where
                 dhash: None,
                 video_keyframes: Vec::new(),
                 live_photo_pair_path: None,
+                sidecar_paths: Vec::new(),
+                is_protected,
             });
 
             if files.len() % 150 == 0 {
@@ -280,9 +387,9 @@ where
         }
     }
 
-    // Detect Apple Live Photo pairs: matching parent directory + matching stem
-    // where one is HEIC/JPG and the other is a short MOV clip (< 10 MB / same stem)
-    link_live_photo_pairs(&mut files);
+    // Link mobile ecosystem sidecars (Apple Live Photo .MOV, Apple .AAE, Google Takeout .json)
+    // and remove linked .AAE / Takeout .json files from standalone duplicate scanning noise.
+    link_mobile_sidecars(&mut files);
 
     let total_folders = folders_scanned.load(Ordering::Relaxed);
     on_progress(files.len(), total_folders);
@@ -291,40 +398,85 @@ where
         files,
         folders_scanned: total_folders,
         skipped_unreadable: skipped_unreadable.load(Ordering::Relaxed),
+        skipped_cloud_placeholders: skipped_cloud_placeholders.load(Ordering::Relaxed),
     }
 }
 
-fn link_live_photo_pairs(files: &mut [ScannedFile]) {
+fn link_mobile_sidecars(files: &mut Vec<ScannedFile>) {
     let mut mov_index: HashMap<(String, String), String> = HashMap::new();
+    let mut aae_index: HashMap<(String, String), String> = HashMap::new();
+    let mut json_by_full_name: HashMap<(String, String), String> = HashMap::new();
+
     for f in files.iter() {
+        let parent = Path::new(&f.path)
+            .parent()
+            .map(|p| p.to_string_lossy().to_string())
+            .unwrap_or_default();
+        let lower_name = f.file_name.to_lowercase();
+        let stem = Path::new(&f.file_name)
+            .file_stem()
+            .map(|s| s.to_string_lossy().to_lowercase())
+            .unwrap_or_default();
+
         if f.extension == "mov" && f.size <= 15 * 1024 * 1024 {
-            let parent = Path::new(&f.path)
-                .parent()
-                .map(|p| p.to_string_lossy().to_string())
-                .unwrap_or_default();
-            let stem = Path::new(&f.file_name)
-                .file_stem()
-                .map(|s| s.to_string_lossy().to_lowercase())
-                .unwrap_or_default();
             mov_index.insert((parent, stem), f.path.clone());
+        } else if f.extension == "aae" {
+            aae_index.insert((parent, stem), f.path.clone());
+        } else if f.extension == "json" {
+            // Google Takeout patterns: "IMG_1234.jpg.json" or "IMG_1234.jpg.supplemental-metadata.json"
+            if let Some(base) = lower_name
+                .strip_suffix(".supplemental-metadata.json")
+                .or_else(|| lower_name.strip_suffix(".json"))
+            {
+                json_by_full_name.insert((parent, base.to_string()), f.path.clone());
+            }
         }
     }
 
+    let mut linked_metadata_sidecars: HashSet<String> = HashSet::new();
+
     for f in files.iter_mut() {
+        if f.category == MediaCategory::Other {
+            continue;
+        }
+        let parent = Path::new(&f.path)
+            .parent()
+            .map(|p| p.to_string_lossy().to_string())
+            .unwrap_or_default();
+        let lower_name = f.file_name.to_lowercase();
+        let stem = Path::new(&f.file_name)
+            .file_stem()
+            .map(|s| s.to_string_lossy().to_lowercase())
+            .unwrap_or_default();
+
+        // 1. Apple Live Photo .MOV pair
         if f.category == MediaCategory::Image
             && matches!(f.extension.as_str(), "heic" | "heif" | "jpg" | "jpeg")
         {
-            let parent = Path::new(&f.path)
-                .parent()
-                .map(|p| p.to_string_lossy().to_string())
-                .unwrap_or_default();
-            let stem = Path::new(&f.file_name)
-                .file_stem()
-                .map(|s| s.to_string_lossy().to_lowercase())
-                .unwrap_or_default();
-            if let Some(mov_path) = mov_index.get(&(parent, stem)) {
+            if let Some(mov_path) = mov_index.get(&(parent.clone(), stem.clone())) {
                 f.live_photo_pair_path = Some(mov_path.clone());
+                f.sidecar_paths.push(mov_path.clone());
             }
         }
+
+        // 2. Apple .AAE edit sidecar
+        if let Some(aae_path) = aae_index.get(&(parent.clone(), stem.clone())) {
+            f.sidecar_paths.push(aae_path.clone());
+            linked_metadata_sidecars.insert(aae_path.clone());
+        }
+
+        // 3. Google Takeout .json sidecar (matches full filename or stem)
+        if let Some(json_path) = json_by_full_name
+            .get(&(parent.clone(), lower_name))
+            .or_else(|| json_by_full_name.get(&(parent, stem)))
+        {
+            f.sidecar_paths.push(json_path.clone());
+            linked_metadata_sidecars.insert(json_path.clone());
+        }
+    }
+
+    // Remove linked .AAE & Takeout .json files from standalone file list so they follow their parent media
+    if !linked_metadata_sidecars.is_empty() {
+        files.retain(|f| !linked_metadata_sidecars.contains(&f.path));
     }
 }

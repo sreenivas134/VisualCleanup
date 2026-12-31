@@ -3,6 +3,7 @@ import {
   X,
   Trash2,
   ArchiveRestore,
+  Link2,
   AlertOctagon,
   ShieldAlert,
   CheckCircle2,
@@ -19,14 +20,21 @@ export function CleanupDrawer() {
   const {
     result,
     markedIds,
+    markedClutterIds,
     ignoredGroupIds,
     cleanupDrawerOpen,
     deleteMode,
     includeLivePhotoPairs,
+    includeSidecars,
+    preserveEarliestTimestamp,
+    removeEmptyDirs,
     cleaning,
     lastCleanupReport,
     setDeleteMode,
     setIncludeLivePhotoPairs,
+    setIncludeSidecars,
+    setPreserveEarliestTimestamp,
+    setRemoveEmptyDirs,
     toggleItemMarked,
     executeCleanup,
     dismissCleanupReport,
@@ -68,7 +76,10 @@ export function CleanupDrawer() {
         exactCount: 0,
         compressedCount: 0,
         similarCount: 0,
+        clutterCount: 0,
         livePhotoCount: 0,
+        sidecarCount: 0,
+        hasNonExactForHardlink: false,
         allMarkedGroups: [] as { groupId: string; firstItemId: string; name: string }[],
         byFolder: [] as [string, { count: number; bytes: number }][],
       };
@@ -79,13 +90,16 @@ export function CleanupDrawer() {
     let exactCount = 0;
     let compressedCount = 0;
     let similarCount = 0;
+    let clutterCount = 0;
     let livePhotoCount = 0;
+    let sidecarCount = 0;
+    const seenPaths = new Set<string>();
     const allMarkedGroups: { groupId: string; firstItemId: string; name: string }[] = [];
     const folderMap = new Map<string, { count: number; bytes: number }>();
 
     for (const g of result.groups) {
       if (ignoredGroupIds[g.id]) continue;
-      const markedInGroup = g.items.filter((i) => !!markedIds[i.id]);
+      const markedInGroup = g.items.filter((i) => !!markedIds[i.id] && !i.isProtected);
       if (markedInGroup.length === 0) continue;
 
       if (markedInGroup.length === g.items.length) {
@@ -97,12 +111,16 @@ export function CleanupDrawer() {
       }
 
       for (const item of markedInGroup) {
+        if (!seenPaths.add(item.path)) continue;
         totalCount += 1;
         totalBytes += item.size;
         if (g.matchKind === "exact") exactCount += 1;
         else if (g.matchKind === "compressed") compressedCount += 1;
         else similarCount += 1;
         if (item.livePhotoPairPath) livePhotoCount += 1;
+        sidecarCount += (item.sidecarPaths ?? []).filter(
+          (p) => !p.toLowerCase().endsWith(".mov")
+        ).length;
 
         const folder = item.parentRel || "(Root Folder)";
         const prev = folderMap.get(folder) ?? { count: 0, bytes: 0 };
@@ -110,6 +128,20 @@ export function CleanupDrawer() {
         prev.bytes += item.size;
         folderMap.set(folder, prev);
       }
+    }
+
+    for (const c of result.clutterItems ?? []) {
+      if (!markedClutterIds[c.id] || c.isProtected || !seenPaths.add(c.path)) continue;
+      totalCount += 1;
+      clutterCount += 1;
+      totalBytes += c.size;
+      sidecarCount += (c.sidecarPaths ?? []).length;
+
+      const folder = c.parentRel || "(Root Folder)";
+      const prev = folderMap.get(folder) ?? { count: 0, bytes: 0 };
+      prev.count += 1;
+      prev.bytes += c.size;
+      folderMap.set(folder, prev);
     }
 
     const byFolder = Array.from(folderMap.entries()).sort((a, b) => b[1].bytes - a[1].bytes);
@@ -120,11 +152,14 @@ export function CleanupDrawer() {
       exactCount,
       compressedCount,
       similarCount,
+      clutterCount,
       livePhotoCount,
+      sidecarCount,
+      hasNonExactForHardlink: compressedCount > 0 || similarCount > 0 || clutterCount > 0,
       allMarkedGroups,
       byFolder,
     };
-  }, [result, markedIds, ignoredGroupIds]);
+  }, [result, markedIds, markedClutterIds, ignoredGroupIds]);
 
   const handleProtectAllOriginals = () => {
     for (const g of summary.allMarkedGroups) {
@@ -167,7 +202,6 @@ export function CleanupDrawer() {
         className="border rounded-2xl flex flex-col max-h-[88vh] overflow-hidden"
         style={{ background: "var(--bg-surface)", borderColor: "var(--border-strong)" }}
       >
-        {/* Header */}
         <div
           className="px-6 py-4 border-b flex items-center justify-between"
           style={{ borderColor: "var(--border-subtle)" }}
@@ -186,7 +220,6 @@ export function CleanupDrawer() {
           </button>
         </div>
 
-        {/* Body */}
         {lastCleanupReport ? (
           <div className="p-6 overflow-y-auto space-y-5">
             <div
@@ -198,12 +231,20 @@ export function CleanupDrawer() {
                 {formatBytes(lastCleanupReport.bytesFreed)} freed
               </div>
               <p className="text-xs" style={{ color: "var(--text-secondary)" }}>
-                {lastCleanupReport.succeeded} files safely{" "}
+                {lastCleanupReport.succeeded} files{" "}
                 {lastCleanupReport.mode === "trash"
                   ? "moved to OS Trash"
                   : lastCleanupReport.mode === "quarantine"
                     ? "moved to Reversible Quarantine"
-                    : "deleted permanently"}
+                    : lastCleanupReport.mode === "hardlink"
+                      ? "deduplicated via Hardlinks (both paths kept)"
+                      : "deleted permanently"}
+                {lastCleanupReport.emptyDirsRemoved > 0
+                  ? ` · ${lastCleanupReport.emptyDirsRemoved} empty folder(s) pruned`
+                  : ""}
+                {lastCleanupReport.timestampsPreserved > 0
+                  ? ` · ${lastCleanupReport.timestampsPreserved} earliest timestamp(s) preserved`
+                  : ""}
                 {lastCleanupReport.failed > 0 ? ` · ${lastCleanupReport.failed} skipped for safety` : ""}
               </p>
             </div>
@@ -214,7 +255,7 @@ export function CleanupDrawer() {
                 style={{ background: "var(--delete-bg)", borderColor: "var(--delete-border)" }}
               >
                 <div className="font-semibold" style={{ color: "var(--delete-fg)" }}>
-                  Skipped Files (Pre-Delete Verification Guard)
+                  Skipped Files (Safety Guards)
                 </div>
                 <div className="max-h-32 overflow-y-auto space-y-1">
                   {lastCleanupReport.outcomes
@@ -273,7 +314,7 @@ export function CleanupDrawer() {
         ) : (
           <div className="p-6 overflow-y-auto space-y-5">
             {/* Summary Metrics */}
-            <div className="grid grid-cols-4 gap-3 tabular-nums">
+            <div className="grid grid-cols-5 gap-2.5 tabular-nums">
               <div
                 className="p-3.5 rounded-xl border col-span-2"
                 style={{ background: "var(--keep-bg)", borderColor: "var(--keep-border)" }}
@@ -285,29 +326,40 @@ export function CleanupDrawer() {
                   {formatBytes(summary.totalBytes)}
                 </div>
                 <div className="text-[11px]" style={{ color: "var(--text-secondary)" }}>
-                  {summary.totalCount} redundant copies selected
+                  {summary.totalCount} items selected
                 </div>
               </div>
               <div
-                className="p-3.5 rounded-xl border"
+                className="p-3 rounded-xl border"
                 style={{ background: "var(--bg-subtle)", borderColor: "var(--border-subtle)" }}
               >
                 <div className="text-[11px]" style={{ color: "var(--text-muted)" }}>
                   Exact
                 </div>
-                <div className="text-xl font-bold" style={{ color: "var(--exact-fg)" }}>
+                <div className="text-lg font-bold" style={{ color: "var(--exact-fg)" }}>
                   {summary.exactCount}
                 </div>
               </div>
               <div
-                className="p-3.5 rounded-xl border"
+                className="p-3 rounded-xl border"
                 style={{ background: "var(--bg-subtle)", borderColor: "var(--border-subtle)" }}
               >
                 <div className="text-[11px]" style={{ color: "var(--text-muted)" }}>
                   Compressed
                 </div>
-                <div className="text-xl font-bold" style={{ color: "var(--compressed-fg)" }}>
+                <div className="text-lg font-bold" style={{ color: "var(--compressed-fg)" }}>
                   {summary.compressedCount}
+                </div>
+              </div>
+              <div
+                className="p-3 rounded-xl border"
+                style={{ background: "var(--bg-subtle)", borderColor: "var(--border-subtle)" }}
+              >
+                <div className="text-[11px]" style={{ color: "var(--text-muted)" }}>
+                  Clutter
+                </div>
+                <div className="text-lg font-bold" style={{ color: "var(--brand-orbit)" }}>
+                  {summary.clutterCount + summary.similarCount}
                 </div>
               </div>
             </div>
@@ -326,8 +378,8 @@ export function CleanupDrawer() {
                       {summary.allMarkedGroups.length > 1 ? "s" : ""})
                     </div>
                     <p style={{ color: "var(--text-secondary)" }}>
-                      Every copy in {summary.allMarkedGroups.length} group(s) is currently marked
-                      for deletion (e.g. <strong>{summary.allMarkedGroups[0].name}</strong>).
+                      Every copy in {summary.allMarkedGroups.length} group(s) is marked for
+                      deletion (e.g. <strong>{summary.allMarkedGroups[0].name}</strong>).
                     </p>
                   </div>
                 </div>
@@ -347,34 +399,40 @@ export function CleanupDrawer() {
                       checked={overrideLastCopyGuard}
                       onChange={(e) => setOverrideLastCopyGuard(e.target.checked)}
                     />
-                    Override guard anyway
+                    Override guard
                   </label>
                 </div>
               </div>
             )}
 
-            {/* Deletion Mode Selector */}
+            {/* 4 Deletion Modes */}
             <div className="space-y-2">
-              <div className="text-xs font-semibold">Deletion Method</div>
-              <div className="grid grid-cols-3 gap-2.5">
+              <div className="text-xs font-semibold">Cleanup Method</div>
+              <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
                 {(
                   [
                     {
                       mode: "trash" as DeleteMode,
                       title: "OS Trash",
-                      desc: "Native Trash / Recycle Bin (Safest default)",
+                      desc: "Native Trash / Recycle Bin",
                       icon: Trash2,
                     },
                     {
                       mode: "quarantine" as DeleteMode,
                       title: "Quarantine",
-                      desc: "Reversible staging with One-Click Restore",
+                      desc: "One-Click Restore staging",
                       icon: ArchiveRestore,
+                    },
+                    {
+                      mode: "hardlink" as DeleteMode,
+                      title: "Hardlink",
+                      desc: "Free space, keep all paths",
+                      icon: Link2,
                     },
                     {
                       mode: "permanent" as DeleteMode,
                       title: "Permanent",
-                      desc: "Immediately frees space (Cannot undo)",
+                      desc: "Erase immediately",
                       icon: AlertOctagon,
                     },
                   ] as const
@@ -388,7 +446,7 @@ export function CleanupDrawer() {
                         setDeleteMode(opt.mode);
                         setConfirmPermanent(false);
                       }}
-                      className="text-left p-3 rounded-xl border cursor-pointer transition-all"
+                      className="text-left p-2.5 rounded-xl border cursor-pointer transition-all"
                       style={{
                         background: selected
                           ? opt.mode === "permanent"
@@ -403,33 +461,81 @@ export function CleanupDrawer() {
                       }}
                     >
                       <opt.icon
-                        className="w-4 h-4 mb-1.5"
+                        className="w-4 h-4 mb-1"
                         style={{
                           color:
                             opt.mode === "permanent" ? "var(--delete-fg)" : "var(--exact-fg)",
                         }}
                       />
                       <div className="text-xs font-semibold">{opt.title}</div>
-                      <div className="text-[11px] mt-0.5 leading-snug" style={{ color: "var(--text-secondary)" }}>
+                      <div className="text-[10px] mt-0.5 leading-snug" style={{ color: "var(--text-secondary)" }}>
                         {opt.desc}
                       </div>
                     </button>
                   );
                 })}
               </div>
+
+              {deleteMode === "hardlink" && summary.hasNonExactForHardlink && (
+                <p className="text-[11px]" style={{ color: "var(--compressed-fg)" }}>
+                  Note: Hardlinks replace duplicate files with links to their group&apos;s Original on the same volume (standalone Clutter items without an Original are safely skipped).
+                </p>
+              )}
             </div>
 
-            {summary.livePhotoCount > 0 && (
-              <label className="flex items-center gap-2 text-xs cursor-pointer">
+            {/* Smart Post-Processing Checkboxes */}
+            <div
+              className="rounded-xl p-3.5 border space-y-2 text-xs"
+              style={{ background: "var(--bg-subtle)", borderColor: "var(--border-subtle)" }}
+            >
+              <label className="flex items-center gap-2 cursor-pointer">
                 <input
                   type="checkbox"
-                  checked={includeLivePhotoPairs}
-                  onChange={(e) => setIncludeLivePhotoPairs(e.target.checked)}
+                  checked={preserveEarliestTimestamp}
+                  onChange={(e) => setPreserveEarliestTimestamp(e.target.checked)}
                 />
-                Also clean paired Apple Live Photo <code>.MOV</code> sidecars ({summary.livePhotoCount}{" "}
-                detected)
+                <span>
+                  <strong>Preserve earliest timestamp</strong> (copy older modified date to kept
+                  Original before deleting)
+                </span>
               </label>
-            )}
+              <label className="flex items-center gap-2 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={removeEmptyDirs}
+                  onChange={(e) => setRemoveEmptyDirs(e.target.checked)}
+                />
+                <span>
+                  <strong>Remove empty folders</strong> left behind inside scanned directories
+                </span>
+              </label>
+              {summary.sidecarCount > 0 && (
+                <label className="flex items-center gap-2 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={includeSidecars}
+                    onChange={(e) => setIncludeSidecars(e.target.checked)}
+                  />
+                  <span>
+                    Clean paired Google Takeout <code>.json</code> & Apple <code>.AAE</code>{" "}
+                    sidecars ({summary.sidecarCount} linked)
+                  </span>
+                </label>
+              )}
+              {summary.livePhotoCount > 0 && (
+                <label className="flex items-center gap-2 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={includeLivePhotoPairs}
+                    onChange={(e) => setIncludeLivePhotoPairs(e.target.checked)}
+                  />
+                  <span>
+                    Clean paired Apple Live Photo <code>.MOV</code> clips ({summary.livePhotoCount}{" "}
+                    linked)
+                  </span>
+                </label>
+              )}
+            </div>
 
             {deleteMode === "permanent" && (
               <label
@@ -454,7 +560,7 @@ export function CleanupDrawer() {
             <div className="space-y-1.5">
               <div className="text-xs font-semibold">Impact by Folder</div>
               <div
-                className="rounded-xl border max-h-36 overflow-y-auto divide-y text-xs"
+                className="rounded-xl border max-h-32 overflow-y-auto divide-y text-xs"
                 style={{ background: "var(--bg-subtle)", borderColor: "var(--border-subtle)" }}
               >
                 {summary.byFolder.map(([folder, info]) => (
@@ -475,7 +581,10 @@ export function CleanupDrawer() {
             </div>
 
             {/* Footer Controls — Cancel has autofocus for destructive safety */}
-            <div className="flex items-center justify-end gap-2.5 pt-2 border-t" style={{ borderColor: "var(--border-subtle)" }}>
+            <div
+              className="flex items-center justify-end gap-2.5 pt-2 border-t"
+              style={{ borderColor: "var(--border-subtle)" }}
+            >
               <button
                 type="button"
                 autoFocus
@@ -495,14 +604,20 @@ export function CleanupDrawer() {
                     deleteMode === "permanent" ? "var(--delete-fg)" : "var(--accent)",
                 }}
               >
-                <Trash2 className="w-3.5 h-3.5" />
+                {deleteMode === "hardlink" ? (
+                  <Link2 className="w-3.5 h-3.5" />
+                ) : (
+                  <Trash2 className="w-3.5 h-3.5" />
+                )}
                 {cleaning
                   ? "Cleaning…"
                   : deleteMode === "trash"
                     ? `Move ${summary.totalCount} to Trash`
                     : deleteMode === "quarantine"
                       ? `Move ${summary.totalCount} to Quarantine`
-                      : `Delete ${summary.totalCount} Permanently`}
+                      : deleteMode === "hardlink"
+                        ? `Hardlink ${summary.totalCount} Files`
+                        : `Delete ${summary.totalCount} Permanently`}
               </button>
             </div>
           </div>

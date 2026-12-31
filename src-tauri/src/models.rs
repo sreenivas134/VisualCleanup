@@ -30,6 +30,7 @@ pub enum ItemRole {
 pub enum SmartRule {
     SmartKeep,
     HighestQuality,
+    Sharpest,
     Oldest,
     Newest,
     ShortestPath,
@@ -40,31 +41,62 @@ pub enum SmartRule {
 pub enum DeleteMode {
     Trash,
     Quarantine,
+    Hardlink,
     Permanent,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum ClutterKind {
+    Screenshot,
+    BlurryPhoto,
+    SpaceHog,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ScanConfig {
     pub roots: Vec<String>,
+    #[serde(default)]
+    pub protected_roots: Vec<String>,
+    #[serde(default)]
+    pub compare_across_roots_only: bool,
     pub include_compressed: bool,
     pub include_similar: bool,
     /// Similarity threshold 0..100 (default 88; higher = stricter)
     pub similarity_threshold: u8,
     pub ignore_system_junk: bool,
+    #[serde(default = "default_true")]
+    pub skip_cloud_placeholders: bool,
+    #[serde(default = "default_true")]
+    pub scan_clutter: bool,
     pub min_file_size_bytes: u64,
+    #[serde(default)]
+    pub max_file_size_bytes: Option<u64>,
+    #[serde(default)]
+    pub exclude_patterns: Vec<String>,
     pub preferred_folders: Vec<String>,
+}
+
+fn default_true() -> bool {
+    true
 }
 
 impl Default for ScanConfig {
     fn default() -> Self {
         Self {
             roots: Vec::new(),
+            protected_roots: Vec::new(),
+            compare_across_roots_only: false,
             include_compressed: true,
             include_similar: true,
             similarity_threshold: 88,
             ignore_system_junk: true,
+            skip_cloud_placeholders: true,
+            scan_clutter: true,
             min_file_size_bytes: 1,
+            max_file_size_bytes: None,
+            exclude_patterns: Vec::new(),
             preferred_folders: Vec::new(),
         }
     }
@@ -85,6 +117,8 @@ pub struct MediaMetadata {
     pub camera_model: Option<String>,
     pub has_gps: bool,
     pub orientation: u32,
+    #[serde(default)]
+    pub sharpness_score: Option<f64>,
 }
 
 impl Default for MediaMetadata {
@@ -102,6 +136,7 @@ impl Default for MediaMetadata {
             camera_model: None,
             has_gps: false,
             orientation: 1,
+            sharpness_score: None,
         }
     }
 }
@@ -126,6 +161,10 @@ pub struct ScannedFile {
     pub dhash: Option<u64>,
     pub video_keyframes: Vec<u64>,
     pub live_photo_pair_path: Option<String>,
+    #[serde(default)]
+    pub sidecar_paths: Vec<String>,
+    #[serde(default)]
+    pub is_protected: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -139,6 +178,8 @@ pub struct CompressionDetails {
     pub reencoded: bool,
     pub exif_stripped: bool,
     pub lower_bitrate: bool,
+    #[serde(default)]
+    pub trimmed: bool,
     /// Short pill label, e.g. "Compressed · -94% · 1600×1200"
     pub summary_label: String,
 }
@@ -148,6 +189,8 @@ pub struct CompressionDetails {
 pub struct DuplicateItem {
     pub id: String,
     pub path: String,
+    #[serde(default)]
+    pub root: String,
     pub rel_path: String,
     pub parent_rel: String,
     pub file_name: String,
@@ -163,6 +206,12 @@ pub struct DuplicateItem {
     pub similarity_pct: f64,
     pub compression: Option<CompressionDetails>,
     pub live_photo_pair_path: Option<String>,
+    #[serde(default)]
+    pub sidecar_paths: Vec<String>,
+    #[serde(default)]
+    pub is_protected: bool,
+    #[serde(default)]
+    pub is_sharpest: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -175,6 +224,44 @@ pub struct DuplicateGroup {
     pub reclaimable_bytes: u64,
     pub total_bytes: u64,
     pub avg_similarity_pct: f64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DuplicateFolderEntry {
+    pub folder_path: String,
+    pub rel_path: String,
+    pub is_protected: bool,
+    pub file_paths: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DuplicateFolderGroup {
+    pub id: String,
+    pub file_count: usize,
+    pub folder_bytes: u64,
+    pub reclaimable_bytes: u64,
+    pub folders: Vec<DuplicateFolderEntry>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ClutterItem {
+    pub id: String,
+    pub path: String,
+    pub rel_path: String,
+    pub parent_rel: String,
+    pub file_name: String,
+    pub extension: String,
+    pub size: u64,
+    pub mtime_ms: i64,
+    pub category: MediaCategory,
+    pub meta: MediaMetadata,
+    pub clutter_kind: ClutterKind,
+    pub reason: String,
+    pub is_protected: bool,
+    pub sidecar_paths: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -202,6 +289,12 @@ pub struct ScanStats {
     pub video_reclaimable_bytes: u64,
     pub other_reclaimable_bytes: u64,
     pub skipped_unreadable: usize,
+    #[serde(default)]
+    pub skipped_cloud_placeholders: usize,
+    #[serde(default)]
+    pub duplicate_folder_groups: usize,
+    #[serde(default)]
+    pub clutter_items_count: usize,
     pub duration_ms: u64,
     pub ffmpeg_available: bool,
 }
@@ -225,9 +318,15 @@ pub struct ScanProgress {
 pub struct ScanResult {
     pub scan_id: String,
     pub roots: Vec<String>,
+    #[serde(default)]
+    pub protected_roots: Vec<String>,
     pub created_at: String,
     pub stats: ScanStats,
     pub groups: Vec<DuplicateGroup>,
+    #[serde(default)]
+    pub duplicate_folders: Vec<DuplicateFolderGroup>,
+    #[serde(default)]
+    pub clutter_items: Vec<ClutterItem>,
     pub top_wasted_folders: Vec<FolderWaste>,
 }
 
@@ -249,6 +348,11 @@ pub struct CleanupFileTarget {
     pub expected_mtime_ms: i64,
     pub group_id: String,
     pub live_photo_pair_path: Option<String>,
+    #[serde(default)]
+    pub sidecar_paths: Vec<String>,
+    /// Kept Original path (used for Hardlink replacement & Earliest Timestamp preservation)
+    #[serde(default)]
+    pub keep_original_path: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -258,6 +362,16 @@ pub struct CleanupRequest {
     pub targets: Vec<CleanupFileTarget>,
     pub quarantine_root: Option<String>,
     pub include_live_photo_pairs: bool,
+    #[serde(default = "default_true")]
+    pub include_sidecars: bool,
+    #[serde(default)]
+    pub preserve_earliest_timestamp: bool,
+    #[serde(default)]
+    pub remove_empty_dirs: bool,
+    #[serde(default)]
+    pub scan_roots: Vec<String>,
+    #[serde(default)]
+    pub protected_roots: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -278,6 +392,10 @@ pub struct CleanupReport {
     pub succeeded: usize,
     pub failed: usize,
     pub bytes_freed: u64,
+    #[serde(default)]
+    pub empty_dirs_removed: usize,
+    #[serde(default)]
+    pub timestamps_preserved: usize,
     pub outcomes: Vec<CleanupItemOutcome>,
 }
 
@@ -310,4 +428,15 @@ pub struct EnvironmentInfo {
     pub ffprobe_available: bool,
     pub platform: String,
     pub cache_dir: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CacheStats {
+    pub db_bytes: u64,
+    pub thumbnails_bytes: u64,
+    pub thumbnails_count: usize,
+    pub quarantine_bytes: u64,
+    pub sessions_count: usize,
+    pub fingerprints_count: usize,
 }

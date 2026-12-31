@@ -220,6 +220,15 @@ export function RightInspector() {
                   </span>
                 </div>
               )}
+              {(original.meta.sharpnessScore != null || item.meta.sharpnessScore != null) && (
+                <div className="flex justify-between gap-2">
+                  <span style={{ color: "var(--text-secondary)" }}>Sharpness</span>
+                  <span>
+                    {original.meta.sharpnessScore?.toFixed(0) ?? "—"} →{" "}
+                    <strong>{item.meta.sharpnessScore?.toFixed(0) ?? "—"}</strong>
+                  </span>
+                </div>
+              )}
               <div className="flex justify-between gap-2">
                 <span style={{ color: "var(--text-secondary)" }}>EXIF</span>
                 <span className="inline-flex items-center gap-1.5">
@@ -279,6 +288,14 @@ export function RightInspector() {
                   </span>
                 </div>
               </>
+            )}
+            {item.sidecarPaths && item.sidecarPaths.length > 0 && (
+              <div className="flex justify-between">
+                <span style={{ color: "var(--text-secondary)" }}>Linked Sidecars</span>
+                <span className="font-medium" style={{ color: "var(--brand-orbit)" }}>
+                  {item.sidecarPaths.length} (.MOV/.AAE/.json)
+                </span>
+              </div>
             )}
             <div className="flex justify-between">
               <span style={{ color: "var(--text-secondary)" }}>Modified</span>

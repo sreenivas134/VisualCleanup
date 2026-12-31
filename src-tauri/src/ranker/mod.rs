@@ -3,10 +3,16 @@ use crate::models::{
     ScannedFile, SmartRule,
 };
 
-/// Compute a transparent quality score so the highest-fidelity Original always ranks first.
+/// Compute a transparent quality score so Protected Masters & highest-fidelity Originals always rank first.
 pub fn score_file(file: &ScannedFile, preferred_folders: &[String]) -> (f64, Vec<String>) {
     let mut score = 0.0f64;
     let mut reasons = Vec::new();
+
+    // 0. Protected Master folder strictly takes precedence
+    if file.is_protected {
+        score += 500.0;
+        reasons.push("Protected Master".to_string());
+    }
 
     // 1. Visual resolution (megapixels)
     if let (Some(w), Some(h)) = (file.meta.width, file.meta.height) {
@@ -18,6 +24,13 @@ pub fn score_file(file: &ScannedFile, preferred_folders: &[String]) -> (f64, Vec
             reasons.push("4K".to_string());
         } else if h >= 1080 {
             reasons.push("1080p".to_string());
+        }
+    }
+
+    // 1b. Optical sharpness (Variance of Laplacian — decisive tie-breaker for burst shots)
+    if let Some(sharp) = file.meta.sharpness_score {
+        if sharp > 0.0 {
+            score += (sharp + 1.0).log2() * 6.0;
         }
     }
 
@@ -73,26 +86,38 @@ pub fn score_file(file: &ScannedFile, preferred_folders: &[String]) -> (f64, Vec
         }
     }
 
-    if lower_path.contains("dcim") || lower_path.contains("camera roll") || lower_path.contains("/camera/") {
+    if lower_path.contains("dcim")
+        || lower_path.contains("camera roll")
+        || lower_path.contains("/camera/")
+    {
         score += 28.0;
         reasons.push("Camera folder".to_string());
     }
 
     // Penalties for messaging/share/duplicate-named copies
-    if lower_path.contains("whatsapp") || lower_path.contains("telegram") || lower_path.contains("messenger") {
+    if lower_path.contains("whatsapp")
+        || lower_path.contains("telegram")
+        || lower_path.contains("messenger")
+    {
         score -= 35.0;
     }
     if lower_path.contains("/sent/") || lower_path.contains("\\sent\\") {
         score -= 25.0;
     }
-    if lower_path.contains("download") || lower_path.contains("cache") || lower_path.contains("temp") {
+    if lower_path.contains("download")
+        || lower_path.contains("cache")
+        || lower_path.contains("temp")
+    {
         score -= 15.0;
     }
-    if lower_name.contains("-wa") || lower_name.contains(" (1)") || lower_name.contains(" (2)") || lower_name.contains("copy") {
+    if lower_name.contains("-wa")
+        || lower_name.contains(" (1)")
+        || lower_name.contains(" (2)")
+        || lower_name.contains("copy")
+    {
         score -= 18.0;
     }
 
-    // Shorter path slight tiebreaker
     score -= (file.rel_path.len() as f64) * 0.05;
 
     if reasons.is_empty() {
@@ -105,6 +130,10 @@ pub fn score_file(file: &ScannedFile, preferred_folders: &[String]) -> (f64, Vec
 pub fn pick_best_index_for_rule(items: &[DuplicateItem], rule: SmartRule) -> usize {
     if items.is_empty() {
         return 0;
+    }
+    // Protected Master items are always preserved if present
+    if let Some(p_idx) = items.iter().position(|i| i.is_protected) {
+        return p_idx;
     }
     match rule {
         SmartRule::SmartKeep => items
@@ -124,6 +153,18 @@ pub fn pick_best_index_for_rule(items: &[DuplicateItem], rule: SmartRule) -> usi
                 let pa = a.meta.width.unwrap_or(0) as u64 * a.meta.height.unwrap_or(0) as u64;
                 let pb = b.meta.width.unwrap_or(0) as u64 * b.meta.height.unwrap_or(0) as u64;
                 pa.cmp(&pb).then_with(|| a.size.cmp(&b.size))
+            })
+            .map(|(i, _)| i)
+            .unwrap_or(0),
+        SmartRule::Sharpest => items
+            .iter()
+            .enumerate()
+            .max_by(|(_, a), (_, b)| {
+                let sa = a.meta.sharpness_score.unwrap_or(0.0);
+                let sb = b.meta.sharpness_score.unwrap_or(0.0);
+                sa.partial_cmp(&sb)
+                    .unwrap_or(std::cmp::Ordering::Equal)
+                    .then_with(|| a.size.cmp(&b.size))
             })
             .map(|(i, _)| i)
             .unwrap_or(0),
@@ -171,6 +212,7 @@ pub fn assemble_group(
             let item = DuplicateItem {
                 id: m.file.id.clone(),
                 path: m.file.path.clone(),
+                root: m.file.root.clone(),
                 rel_path: m.file.rel_path.clone(),
                 parent_rel: m.file.parent_rel.clone(),
                 file_name: m.file.file_name.clone(),
@@ -186,12 +228,14 @@ pub fn assemble_group(
                 similarity_pct: m.similarity_pct,
                 compression: m.compression,
                 live_photo_pair_path: m.file.live_photo_pair_path.clone(),
+                sidecar_paths: m.file.sidecar_paths.clone(),
+                is_protected: m.file.is_protected,
+                is_sharpest: false,
             };
             (item, qscore)
         })
         .collect();
 
-    // Sort highest quality score first so the Original/Keeper is always pinned at index 0
     scored.sort_by(|a, b| {
         b.1.partial_cmp(&a.1)
             .unwrap_or(std::cmp::Ordering::Equal)
@@ -202,6 +246,32 @@ pub fn assemble_group(
     let mut items: Vec<DuplicateItem> = scored.into_iter().map(|(item, _)| item).collect();
     let total_bytes: u64 = items.iter().map(|i| i.size).sum();
 
+    // Flag the sharpest photo inside multi-photo groups when sharpness differs meaningfully (> 5%)
+    if category == MediaCategory::Image && items.len() >= 2 {
+        let mut max_sharp = 0.0f64;
+        let mut min_sharp = f64::MAX;
+        let mut sharpest_idx = None;
+        for (idx, it) in items.iter().enumerate() {
+            if let Some(s) = it.meta.sharpness_score {
+                if s > max_sharp {
+                    max_sharp = s;
+                    sharpest_idx = Some(idx);
+                }
+                if s < min_sharp {
+                    min_sharp = s;
+                }
+            }
+        }
+        if let Some(si) = sharpest_idx {
+            if max_sharp > 0.0 && (min_sharp == 0.0 || max_sharp > min_sharp * 1.05) {
+                items[si].is_sharpest = true;
+                if !items[si].keep_reasons.iter().any(|r| r == "Sharpest") {
+                    items[si].keep_reasons.push("Sharpest".to_string());
+                }
+            }
+        }
+    }
+
     for (idx, item) in items.iter_mut().enumerate() {
         if idx == 0 {
             item.is_recommended_keep = true;
@@ -209,7 +279,7 @@ pub fn assemble_group(
             item.compression = None;
             item.similarity_pct = 100.0;
         } else {
-            item.is_recommended_keep = false;
+            item.is_recommended_keep = item.is_protected;
             item.role = match match_kind {
                 MatchKind::Exact => ItemRole::ExactCopy,
                 MatchKind::Compressed => {

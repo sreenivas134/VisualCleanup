@@ -2,6 +2,8 @@ import { create } from "zustand";
 import { api } from "../lib/api";
 import type {
   ActiveBucket,
+  CacheStats,
+  CleanupFileTarget,
   CleanupReport,
   DeleteMode,
   DuplicateGroup,
@@ -18,6 +20,7 @@ import type {
 
 interface AppStore {
   env: EnvironmentInfo | null;
+  cacheStats: CacheStats | null;
   config: ScanConfig;
   scanning: boolean;
   progress: ScanProgress | null;
@@ -36,28 +39,43 @@ interface AppStore {
   similarityMin: number;
   inspectorOpen: boolean;
 
-  // Selection & Undo
+  // Selection & Undo (duplicate items + clutter items)
   markedIds: Record<string, boolean>;
+  markedClutterIds: Record<string, boolean>;
   ignoredGroupIds: Record<string, boolean>;
   undoStack: Record<string, boolean>[];
   activeSmartRule: SmartRule;
 
-  // Focused item / Comparison modal / Cleanup drawer
+  // Focused item / Comparison modal / Cleanup drawer / Settings & Shortcuts
   focusedGroupId: string | null;
   focusedItemId: string | null;
   compareGroupId: string | null;
+  compareOriginalIdx: number;
   compareCandidateIdx: number;
   cleanupDrawerOpen: boolean;
+  settingsOpen: boolean;
+  shortcutsOpen: boolean;
+
+  // Cleanup options
   deleteMode: DeleteMode;
   includeLivePhotoPairs: boolean;
+  includeSidecars: boolean;
+  preserveEarliestTimestamp: boolean;
+  removeEmptyDirs: boolean;
   cleaning: boolean;
   lastCleanupReport: CleanupReport | null;
 
   // Actions
   init: () => Promise<void>;
+  refreshCacheStats: () => Promise<void>;
+  clearCache: () => Promise<void>;
+  clearAllSessions: () => Promise<void>;
+  applySessionPolicy: (maxCount: number, maxAgeDays: number | null) => Promise<void>;
+
   setRoots: (roots: string[]) => void;
   addRoots: (roots: string[]) => void;
   removeRoot: (root: string) => void;
+  toggleProtectedRoot: (root: string) => void;
   updateConfig: (patch: Partial<ScanConfig>) => void;
   runScan: () => Promise<void>;
   cancelScan: () => Promise<void>;
@@ -74,6 +92,9 @@ interface AppStore {
   toggleInspector: () => void;
 
   toggleItemMarked: (itemId: string) => void;
+  toggleClutterMarked: (clutterId: string) => void;
+  markClutterBatch: (ids: string[], marked: boolean) => void;
+  markDuplicateFolderPaths: (filePaths: string[]) => void;
   setGroupKeeper: (groupId: string, keeperId: string) => void;
   applySmartRuleAll: (rule: SmartRule) => Promise<void>;
   toggleIgnoreGroup: (groupId: string) => void;
@@ -81,13 +102,19 @@ interface AppStore {
   undoSelection: () => void;
 
   setFocus: (groupId: string | null, itemId?: string | null) => void;
-  openCompare: (groupId: string, candidateIdx?: number) => void;
+  openCompare: (groupId: string, candidateIdx?: number, originalIdx?: number) => void;
   closeCompare: () => void;
   setCompareCandidateIdx: (idx: number) => void;
+  setCompareOriginalIdx: (idx: number) => void;
 
   setCleanupDrawerOpen: (open: boolean) => void;
+  setSettingsOpen: (open: boolean) => void;
+  setShortcutsOpen: (open: boolean) => void;
   setDeleteMode: (mode: DeleteMode) => void;
   setIncludeLivePhotoPairs: (val: boolean) => void;
+  setIncludeSidecars: (val: boolean) => void;
+  setPreserveEarliestTimestamp: (val: boolean) => void;
+  setRemoveEmptyDirs: (val: boolean) => void;
   executeCleanup: () => Promise<void>;
   dismissCleanupReport: () => void;
 
@@ -100,11 +127,9 @@ interface AppStore {
 function buildInitialMarks(groups: DuplicateGroup[]): Record<string, boolean> {
   const marks: Record<string, boolean> = {};
   for (const g of groups) {
-    // Auto-mark redundant copies in Exact and verified Compressed groups;
-    // Leave Similar/Burst groups unmarked by default so users confirm expressions/crops
     if (g.matchKind === "exact" || g.matchKind === "compressed") {
       for (const item of g.items) {
-        if (!item.isRecommendedKeep) {
+        if (!item.isRecommendedKeep && !item.isProtected) {
           marks[item.id] = true;
         }
       }
@@ -115,13 +140,20 @@ function buildInitialMarks(groups: DuplicateGroup[]): Record<string, boolean> {
 
 export const useAppStore = create<AppStore>((set, get) => ({
   env: null,
+  cacheStats: null,
   config: {
     roots: [],
+    protectedRoots: [],
+    compareAcrossRootsOnly: false,
     includeCompressed: true,
     includeSimilar: true,
     similarityThreshold: 88,
     ignoreSystemJunk: true,
+    skipCloudPlaceholders: true,
+    scanClutter: true,
     minFileSizeBytes: 1,
+    maxFileSizeBytes: null,
+    excludePatterns: [],
     preferredFolders: ["DCIM", "Camera"],
   },
   scanning: false,
@@ -141,6 +173,7 @@ export const useAppStore = create<AppStore>((set, get) => ({
   inspectorOpen: true,
 
   markedIds: {},
+  markedClutterIds: {},
   ignoredGroupIds: {},
   undoStack: [],
   activeSmartRule: "smartKeep",
@@ -148,27 +181,65 @@ export const useAppStore = create<AppStore>((set, get) => ({
   focusedGroupId: null,
   focusedItemId: null,
   compareGroupId: null,
+  compareOriginalIdx: 0,
   compareCandidateIdx: 1,
   cleanupDrawerOpen: false,
+  settingsOpen: false,
+  shortcutsOpen: false,
+
   deleteMode: "trash",
   includeLivePhotoPairs: true,
+  includeSidecars: true,
+  preserveEarliestTimestamp: true,
+  removeEmptyDirs: true,
   cleaning: false,
   lastCleanupReport: null,
 
   init: async () => {
     try {
-      const [env, savedSessions, quarantineBatches] = await Promise.all([
+      const [env, savedSessions, quarantineBatches, cacheStats] = await Promise.all([
         api.getEnvironmentInfo(),
         api.listSavedSessions(),
         api.listQuarantineBatches(),
+        api.getCacheStats(),
       ]);
-      set({ env, savedSessions, quarantineBatches });
+      set({ env, savedSessions, quarantineBatches, cacheStats });
     } catch (e) {
       console.error("Failed to initialize app:", e);
     }
   },
 
-  setRoots: (roots) => set((s) => ({ config: { ...s.config, roots } })),
+  refreshCacheStats: async () => {
+    const cacheStats = await api.getCacheStats().catch(() => get().cacheStats);
+    set({ cacheStats });
+  },
+
+  clearCache: async () => {
+    await api.clearCache();
+    await get().refreshCacheStats();
+  },
+
+  clearAllSessions: async () => {
+    await api.clearAllSessions();
+    set({ savedSessions: [] });
+    await get().refreshCacheStats();
+  },
+
+  applySessionPolicy: async (maxCount, maxAgeDays) => {
+    await api.pruneSessionsPolicy(maxCount, maxAgeDays);
+    const savedSessions = await api.listSavedSessions();
+    set({ savedSessions });
+    await get().refreshCacheStats();
+  },
+
+  setRoots: (roots) =>
+    set((s) => ({
+      config: {
+        ...s.config,
+        roots,
+        protectedRoots: s.config.protectedRoots.filter((p) => roots.includes(p)),
+      },
+    })),
 
   addRoots: (newRoots) =>
     set((s) => {
@@ -178,8 +249,21 @@ export const useAppStore = create<AppStore>((set, get) => ({
 
   removeRoot: (root) =>
     set((s) => ({
-      config: { ...s.config, roots: s.config.roots.filter((r) => r !== root) },
+      config: {
+        ...s.config,
+        roots: s.config.roots.filter((r) => r !== root),
+        protectedRoots: s.config.protectedRoots.filter((r) => r !== root),
+      },
     })),
+
+  toggleProtectedRoot: (root) =>
+    set((s) => {
+      const exists = s.config.protectedRoots.includes(root);
+      const protectedRoots = exists
+        ? s.config.protectedRoots.filter((r) => r !== root)
+        : [...s.config.protectedRoots, root];
+      return { config: { ...s.config, protectedRoots } };
+    }),
 
   updateConfig: (patch) =>
     set((s) => ({ config: { ...s.config, ...patch } })),
@@ -213,12 +297,16 @@ export const useAppStore = create<AppStore>((set, get) => ({
       const result = await api.startScan(config);
       const markedIds = buildInitialMarks(result.groups);
       const firstGroup = result.groups[0] ?? null;
-      const savedSessions = await api.listSavedSessions().catch(() => get().savedSessions);
+      const [savedSessions, cacheStats] = await Promise.all([
+        api.listSavedSessions().catch(() => get().savedSessions),
+        api.getCacheStats().catch(() => get().cacheStats),
+      ]);
 
       set({
         scanning: false,
         result,
         markedIds,
+        markedClutterIds: {},
         ignoredGroupIds: {},
         undoStack: [],
         activeBucket: "overview",
@@ -228,6 +316,7 @@ export const useAppStore = create<AppStore>((set, get) => ({
         focusedGroupId: firstGroup?.id ?? null,
         focusedItemId: firstGroup?.items[0]?.id ?? null,
         savedSessions,
+        cacheStats,
       });
     } catch (e) {
       set({
@@ -252,8 +341,13 @@ export const useAppStore = create<AppStore>((set, get) => ({
       const firstGroup = result.groups[0] ?? null;
       set((s) => ({
         result,
-        config: { ...s.config, roots: result.roots },
+        config: {
+          ...s.config,
+          roots: result.roots,
+          protectedRoots: result.protectedRoots ?? [],
+        },
         markedIds,
+        markedClutterIds: {},
         ignoredGroupIds: {},
         undoStack: [],
         activeBucket: "overview",
@@ -274,6 +368,7 @@ export const useAppStore = create<AppStore>((set, get) => ({
       set((s) => ({
         savedSessions: s.savedSessions.filter((sess) => sess.scanId !== scanId),
       }));
+      await get().refreshCacheStats();
     } catch (e) {
       set({ error: String(e) });
     }
@@ -284,6 +379,7 @@ export const useAppStore = create<AppStore>((set, get) => ({
       result: null,
       progress: null,
       markedIds: {},
+      markedClutterIds: {},
       ignoredGroupIds: {},
       undoStack: [],
       focusedGroupId: null,
@@ -303,11 +399,59 @@ export const useAppStore = create<AppStore>((set, get) => ({
 
   toggleItemMarked: (itemId) =>
     set((s) => {
+      // Never allow marking an item in a Protected Master folder
+      const targetItem = s.result?.groups
+        .flatMap((g) => g.items)
+        .find((i) => i.id === itemId);
+      if (targetItem?.isProtected) return s;
+
       const next = { ...s.markedIds };
       if (next[itemId]) {
         delete next[itemId];
       } else {
         next[itemId] = true;
+      }
+      return {
+        markedIds: next,
+        undoStack: [...s.undoStack.slice(-24), s.markedIds],
+      };
+    }),
+
+  toggleClutterMarked: (clutterId) =>
+    set((s) => {
+      const target = s.result?.clutterItems.find((c) => c.id === clutterId);
+      if (target?.isProtected) return s;
+      const next = { ...s.markedClutterIds };
+      if (next[clutterId]) delete next[clutterId];
+      else next[clutterId] = true;
+      return { markedClutterIds: next };
+    }),
+
+  markClutterBatch: (ids, marked) =>
+    set((s) => {
+      const next = { ...s.markedClutterIds };
+      const protectedSet = new Set(
+        (s.result?.clutterItems ?? []).filter((c) => c.isProtected).map((c) => c.id)
+      );
+      for (const id of ids) {
+        if (protectedSet.has(id)) continue;
+        if (marked) next[id] = true;
+        else delete next[id];
+      }
+      return { markedClutterIds: next };
+    }),
+
+  markDuplicateFolderPaths: (filePaths) =>
+    set((s) => {
+      if (!s.result) return s;
+      const pathSet = new Set(filePaths);
+      const next = { ...s.markedIds };
+      for (const g of s.result.groups) {
+        for (const item of g.items) {
+          if (pathSet.has(item.path) && !item.isProtected) {
+            next[item.id] = true;
+          }
+        }
       }
       return {
         markedIds: next,
@@ -321,7 +465,7 @@ export const useAppStore = create<AppStore>((set, get) => ({
       if (!group) return s;
       const next = { ...s.markedIds };
       for (const item of group.items) {
-        if (item.id === keeperId) {
+        if (item.id === keeperId || item.isProtected) {
           delete next[item.id];
         } else {
           next[item.id] = true;
@@ -341,9 +485,9 @@ export const useAppStore = create<AppStore>((set, get) => ({
     const next: Record<string, boolean> = {};
     for (const g of result.groups) {
       const keepId = keeperByGroup.get(g.id) ?? g.items[0]?.id;
-      if (g.matchKind === "exact" || g.matchKind === "compressed") {
+      if (g.matchKind === "exact" || g.matchKind === "compressed" || rule === "sharpest") {
         for (const item of g.items) {
-          if (item.id !== keepId) {
+          if (item.id !== keepId && !item.isProtected) {
             next[item.id] = true;
           }
         }
@@ -381,6 +525,7 @@ export const useAppStore = create<AppStore>((set, get) => ({
   clearAllMarks: () =>
     set((s) => ({
       markedIds: {},
+      markedClutterIds: {},
       undoStack: [...s.undoStack.slice(-24), s.markedIds],
     })),
 
@@ -397,36 +542,77 @@ export const useAppStore = create<AppStore>((set, get) => ({
   setFocus: (focusedGroupId, focusedItemId = null) =>
     set({ focusedGroupId, focusedItemId }),
 
-  openCompare: (compareGroupId, candidateIdx = 1) =>
-    set({ compareGroupId, compareCandidateIdx: candidateIdx }),
+  openCompare: (compareGroupId, candidateIdx = 1, originalIdx = 0) =>
+    set({ compareGroupId, compareCandidateIdx: candidateIdx, compareOriginalIdx: originalIdx }),
 
   closeCompare: () => set({ compareGroupId: null }),
 
   setCompareCandidateIdx: (compareCandidateIdx) => set({ compareCandidateIdx }),
+  setCompareOriginalIdx: (compareOriginalIdx) => set({ compareOriginalIdx }),
 
   setCleanupDrawerOpen: (cleanupDrawerOpen) => set({ cleanupDrawerOpen }),
+  setSettingsOpen: (settingsOpen) => set({ settingsOpen }),
+  setShortcutsOpen: (shortcutsOpen) => set({ shortcutsOpen }),
   setDeleteMode: (deleteMode) => set({ deleteMode }),
   setIncludeLivePhotoPairs: (includeLivePhotoPairs) => set({ includeLivePhotoPairs }),
+  setIncludeSidecars: (includeSidecars) => set({ includeSidecars }),
+  setPreserveEarliestTimestamp: (preserveEarliestTimestamp) =>
+    set({ preserveEarliestTimestamp }),
+  setRemoveEmptyDirs: (removeEmptyDirs) => set({ removeEmptyDirs }),
 
   executeCleanup: async () => {
-    const { result, markedIds, ignoredGroupIds, deleteMode, includeLivePhotoPairs } = get();
+    const {
+      result,
+      markedIds,
+      markedClutterIds,
+      ignoredGroupIds,
+      deleteMode,
+      includeLivePhotoPairs,
+      includeSidecars,
+      preserveEarliestTimestamp,
+      removeEmptyDirs,
+    } = get();
     if (!result) return;
 
-    const targets = [];
+    const seenPaths = new Set<string>();
+    const targets: CleanupFileTarget[] = [];
+
     for (const g of result.groups) {
       if (ignoredGroupIds[g.id]) continue;
+      // Pick the first unmarked item in the group as the kept Original reference
+      const keptItem = g.items.find((i) => !markedIds[i.id]) ?? g.items[0];
       for (const item of g.items) {
-        if (markedIds[item.id]) {
+        if (markedIds[item.id] && !item.isProtected && !seenPaths.has(item.path)) {
+          seenPaths.add(item.path);
           targets.push({
             path: item.path,
             expectedSize: item.size,
             expectedMtimeMs: item.mtimeMs,
             groupId: g.id,
             livePhotoPairPath: item.livePhotoPairPath,
+            sidecarPaths: item.sidecarPaths ?? [],
+            keepOriginalPath:
+              keptItem && keptItem.path !== item.path ? keptItem.path : null,
           });
         }
       }
     }
+
+    for (const c of result.clutterItems) {
+      if (markedClutterIds[c.id] && !c.isProtected && !seenPaths.has(c.path)) {
+        seenPaths.add(c.path);
+        targets.push({
+          path: c.path,
+          expectedSize: c.size,
+          expectedMtimeMs: c.mtimeMs,
+          groupId: "clutter",
+          livePhotoPairPath: null,
+          sidecarPaths: c.sidecarPaths ?? [],
+          keepOriginalPath: null,
+        });
+      }
+    }
+
     if (targets.length === 0) return;
 
     set({ cleaning: true });
@@ -436,13 +622,17 @@ export const useAppStore = create<AppStore>((set, get) => ({
         targets,
         quarantineRoot: null,
         includeLivePhotoPairs,
+        includeSidecars,
+        preserveEarliestTimestamp,
+        removeEmptyDirs,
+        scanRoots: result.roots,
+        protectedRoots: result.protectedRoots ?? [],
       });
 
       const deletedPaths = new Set(
         report.outcomes.filter((o) => o.success).map((o) => o.path)
       );
 
-      // Prune successfully removed files from groups and recompute stats cleanly
       const updatedGroups: DuplicateGroup[] = [];
       const nextMarks = { ...markedIds };
 
@@ -463,6 +653,24 @@ export const useAppStore = create<AppStore>((set, get) => ({
         }
       }
 
+      const nextClutterMarks = { ...markedClutterIds };
+      const updatedClutter = result.clutterItems.filter((c) => {
+        if (deletedPaths.has(c.path)) {
+          delete nextClutterMarks[c.id];
+          return false;
+        }
+        return true;
+      });
+
+      const updatedDupFolders = result.duplicateFolders
+        .map((fg) => ({
+          ...fg,
+          folders: fg.folders.filter(
+            (f) => !f.filePaths.every((fp) => deletedPaths.has(fp))
+          ),
+        }))
+        .filter((fg) => fg.folders.length >= 2);
+
       const exactReclaim = updatedGroups
         .filter((g) => g.matchKind === "exact")
         .reduce((a, g) => a + g.reclaimableBytes, 0);
@@ -476,11 +684,15 @@ export const useAppStore = create<AppStore>((set, get) => ({
       const updatedResult: ScanResult = {
         ...result,
         groups: updatedGroups,
+        clutterItems: updatedClutter,
+        duplicateFolders: updatedDupFolders,
         stats: {
           ...result.stats,
           exactGroups: updatedGroups.filter((g) => g.matchKind === "exact").length,
           compressedGroups: updatedGroups.filter((g) => g.matchKind === "compressed").length,
           similarGroups: updatedGroups.filter((g) => g.matchKind === "similar").length,
+          duplicateFolderGroups: updatedDupFolders.length,
+          clutterItemsCount: updatedClutter.length,
           exactReclaimableBytes: exactReclaim,
           compressedReclaimableBytes: compReclaim,
           similarReclaimableBytes: simReclaim,
@@ -488,14 +700,19 @@ export const useAppStore = create<AppStore>((set, get) => ({
         },
       };
 
-      const quarantineBatches = await api.listQuarantineBatches().catch(() => get().quarantineBatches);
+      const [quarantineBatches, cacheStats] = await Promise.all([
+        api.listQuarantineBatches().catch(() => get().quarantineBatches),
+        api.getCacheStats().catch(() => get().cacheStats),
+      ]);
 
       set({
         cleaning: false,
         result: updatedResult,
         markedIds: nextMarks,
+        markedClutterIds: nextClutterMarks,
         lastCleanupReport: report,
         quarantineBatches,
+        cacheStats,
       });
     } catch (e) {
       set({

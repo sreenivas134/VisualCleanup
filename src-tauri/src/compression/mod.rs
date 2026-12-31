@@ -183,15 +183,17 @@ pub fn verify_image_compression(
         reencoded,
         exif_stripped,
         lower_bitrate: false,
+        trimmed: false,
         summary_label: parts.join(" · "),
     })
 }
 
-/// Evaluates whether `candidate` is a verified **Compressed** version of `original` for videos.
+/// Evaluates whether `candidate` is a verified **Compressed** (or **Trimmed**) version of `original` for videos.
 pub fn verify_video_compression(
     original: &ScannedFile,
     candidate: &ScannedFile,
     avg_ssim: f64,
+    is_trimmed: bool,
 ) -> Option<CompressionDetails> {
     if !aspect_ratio_compatible(original, candidate) {
         return None;
@@ -201,7 +203,8 @@ pub fn verify_video_compression(
     }
 
     if let (Some(da), Some(db)) = (original.meta.duration_sec, candidate.meta.duration_sec) {
-        if (da - db).abs() > 1.5 {
+        let max_dur_diff = if is_trimmed { 15.0 } else { 1.5 };
+        if (da - db).abs() > max_dur_diff {
             return None;
         }
     }
@@ -235,11 +238,15 @@ pub fn verify_video_compression(
     };
 
     let reencoded = size_reduction_pct >= 10 || lower_bitrate;
-    if !(downscaled || reencoded) {
+    if !(downscaled || reencoded || is_trimmed) {
         return None;
     }
 
-    let mut parts = vec!["Compressed".to_string()];
+    let mut parts = vec![if is_trimmed {
+        "Trimmed".to_string()
+    } else {
+        "Compressed".to_string()
+    }];
     if size_reduction_pct >= 5 {
         parts.push(format!("-{size_reduction_pct}%"));
     }
@@ -262,6 +269,7 @@ pub fn verify_video_compression(
         reencoded,
         exif_stripped: false,
         lower_bitrate,
+        trimmed: is_trimmed,
         summary_label: parts.join(" · "),
     })
 }

@@ -5,7 +5,8 @@ use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
 use crate::models::{
-    MediaMetadata, QuarantineBatch, QuarantineItemRecord, SavedSessionSummary, ScanResult,
+    CacheStats, MediaMetadata, QuarantineBatch, QuarantineItemRecord, SavedSessionSummary,
+    ScanResult,
 };
 
 #[derive(Debug, Clone)]
@@ -233,6 +234,103 @@ impl AppCache {
             "DELETE FROM scan_sessions WHERE scan_id = ?1",
             params![scan_id],
         )?;
+        Ok(())
+    }
+
+    pub fn clear_all_sessions(&self) -> Result<usize> {
+        let conn = self.conn.lock().map_err(|e| anyhow::anyhow!("{e}"))?;
+        let deleted = conn.execute("DELETE FROM scan_sessions", [])?;
+        Ok(deleted)
+    }
+
+    pub fn prune_sessions_policy(&self, max_count: usize, max_age_days: Option<i64>) -> Result<usize> {
+        let conn = self.conn.lock().map_err(|e| anyhow::anyhow!("{e}"))?;
+        let mut total = 0usize;
+        if let Some(days) = max_age_days {
+            if days > 0 {
+                let cutoff = (Utc::now() - chrono::Duration::days(days)).to_rfc3339();
+                total += conn.execute(
+                    "DELETE FROM scan_sessions WHERE created_at < ?1",
+                    params![cutoff],
+                )?;
+            }
+        }
+        if max_count > 0 {
+            total += conn.execute(
+                "DELETE FROM scan_sessions WHERE scan_id NOT IN (
+                    SELECT scan_id FROM scan_sessions ORDER BY created_at DESC LIMIT ?1
+                )",
+                params![max_count as i64],
+            )?;
+        }
+        Ok(total)
+    }
+
+    pub fn get_cache_stats(&self) -> Result<CacheStats> {
+        let db_path = self.base_dir.join("visualcleanup.db");
+        let db_bytes = std::fs::metadata(&db_path).map(|m| m.len()).unwrap_or(0);
+
+        let mut thumbnails_bytes = 0u64;
+        let mut thumbnails_count = 0usize;
+        if let Ok(entries) = std::fs::read_dir(&self.thumbs_dir) {
+            for entry in entries.flatten() {
+                if let Ok(md) = entry.metadata() {
+                    if md.is_file() {
+                        thumbnails_bytes += md.len();
+                        thumbnails_count += 1;
+                    }
+                }
+            }
+        }
+
+        let mut quarantine_bytes = 0u64;
+        for entry in jwalk::WalkDir::new(&self.default_quarantine_dir)
+            .into_iter()
+            .flatten()
+        {
+            if entry.file_type.is_file() {
+                if let Ok(md) = entry.metadata() {
+                    quarantine_bytes += md.len();
+                }
+            }
+        }
+
+        let conn = self.conn.lock().map_err(|e| anyhow::anyhow!("{e}"))?;
+        let sessions_count: usize = conn
+            .query_row("SELECT COUNT(*) FROM scan_sessions", [], |r| {
+                r.get::<_, i64>(0)
+            })
+            .unwrap_or(0) as usize;
+        let fingerprints_count: usize = conn
+            .query_row("SELECT COUNT(*) FROM file_cache", [], |r| {
+                r.get::<_, i64>(0)
+            })
+            .unwrap_or(0) as usize;
+
+        Ok(CacheStats {
+            db_bytes,
+            thumbnails_bytes,
+            thumbnails_count,
+            quarantine_bytes,
+            sessions_count,
+            fingerprints_count,
+        })
+    }
+
+    pub fn clear_fingerprint_and_thumb_cache(&self) -> Result<()> {
+        {
+            let conn = self.conn.lock().map_err(|e| anyhow::anyhow!("{e}"))?;
+            conn.execute("DELETE FROM file_cache", [])?;
+            let _ = conn.execute_batch("VACUUM;");
+        }
+        if let Ok(entries) = std::fs::read_dir(&self.thumbs_dir) {
+            for entry in entries.flatten() {
+                let p = entry.path();
+                if p.is_file() {
+                    let _ = std::fs::remove_file(p);
+                }
+            }
+        }
         Ok(())
     }
 

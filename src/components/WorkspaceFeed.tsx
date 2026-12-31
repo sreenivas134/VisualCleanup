@@ -2,6 +2,7 @@ import { useMemo, useRef, useState } from "react";
 import { useVirtualizer } from "@tanstack/react-virtual";
 import {
   Lock,
+  ShieldCheck,
   Trash2,
   Maximize2,
   EyeOff,
@@ -137,31 +138,49 @@ function MediaCard({
           <RoleBadge item={item} />
         </div>
 
-        {/* Top-right Keep / Delete Toggle Button */}
+        {/* Top-right Keep / Delete / Protected Toggle Button */}
         <button
           type="button"
+          disabled={item.isProtected}
           onClick={(e) => {
             e.stopPropagation();
             onToggle();
           }}
           aria-pressed={marked}
-          className="absolute top-2 right-2 px-2 py-1 rounded-md text-[11px] font-semibold inline-flex items-center gap-1 cursor-pointer backdrop-blur-md border transition-transform active:scale-95"
+          className="absolute top-2 right-2 px-2 py-1 rounded-md text-[11px] font-semibold inline-flex items-center gap-1 cursor-pointer backdrop-blur-md border transition-transform active:scale-95 disabled:cursor-not-allowed"
           style={
-            marked
+            item.isProtected
               ? {
-                  background: "var(--delete-fg)",
+                  background: "var(--keep-fg)",
                   borderColor: "transparent",
                   color: "#fff",
                 }
-              : {
-                  background: "rgba(15, 23, 42, 0.72)",
-                  borderColor: "rgba(255,255,255,0.22)",
-                  color: "#f8fafc",
-                }
+              : marked
+                ? {
+                    background: "var(--delete-fg)",
+                    borderColor: "transparent",
+                    color: "#fff",
+                  }
+                : {
+                    background: "rgba(15, 23, 42, 0.72)",
+                    borderColor: "rgba(255,255,255,0.22)",
+                    color: "#f8fafc",
+                  }
           }
-          title={marked ? "Unmark (Keep this copy)" : "Mark for deletion"}
+          title={
+            item.isProtected
+              ? "Locked inside Protected Master folder"
+              : marked
+                ? "Unmark (Keep this copy)"
+                : "Mark for deletion"
+          }
         >
-          {marked ? (
+          {item.isProtected ? (
+            <>
+              <ShieldCheck className="w-3 h-3" />
+              LOCKED
+            </>
+          ) : marked ? (
             <>
               <Trash2 className="w-3 h-3" />
               DEL
@@ -171,18 +190,25 @@ function MediaCard({
           )}
         </button>
 
-        {/* Video Duration or Live Photo indicator */}
+        {/* Video Duration, Live Photo, Sharpest or Sidecar indicators */}
         {item.category === "video" && item.meta.durationSec != null && (
           <span className="absolute bottom-2 right-2 px-1.5 py-0.5 rounded bg-black/75 text-white text-[10px] font-medium tabular-nums inline-flex items-center gap-1">
             <Film className="w-3 h-3" />
             {formatDuration(item.meta.durationSec)}
           </span>
         )}
-        {item.livePhotoPairPath && (
-          <span className="absolute bottom-2 left-2 px-1.5 py-0.5 rounded bg-black/75 text-amber-300 text-[10px] font-semibold">
-            LIVE
-          </span>
-        )}
+        <div className="absolute bottom-2 left-2 flex items-center gap-1">
+          {item.livePhotoPairPath && (
+            <span className="px-1.5 py-0.5 rounded bg-black/75 text-amber-300 text-[10px] font-semibold">
+              LIVE
+            </span>
+          )}
+          {item.isSharpest && (
+            <span className="px-1.5 py-0.5 rounded bg-black/75 text-emerald-300 text-[10px] font-semibold">
+              SHARPEST
+            </span>
+          )}
+        </div>
       </div>
 
       {/* Metadata lines */}
@@ -406,6 +432,7 @@ export function WorkspaceFeed() {
             >
               <option value="smartKeep">Smart Keep (Originals)</option>
               <option value="highestQuality">Keep Highest Quality</option>
+              <option value="sharpest">Keep Sharpest (Bursts)</option>
               <option value="oldest">Keep Oldest</option>
               <option value="newest">Keep Newest</option>
               <option value="shortestPath">Keep Shortest Path</option>

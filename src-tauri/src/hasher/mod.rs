@@ -152,6 +152,52 @@ pub fn hamming_distance(a: u64, b: u64) -> u32 {
     (a ^ b).count_ones()
 }
 
+/// Pure-Rust Variance of Laplacian sharpness metric computed on a normalized
+/// grayscale image (max 512px longest edge) so burst shots of identical resolution
+/// can be objectively ranked by focus crispness (~2 ms/image).
+pub fn compute_sharpness(img: &DynamicImage) -> f64 {
+    let w0 = img.width();
+    let h0 = img.height();
+    if w0 < 4 || h0 < 4 {
+        return 0.0;
+    }
+    let scale = (512.0 / w0.max(h0) as f64).min(1.0);
+    let w = ((w0 as f64 * scale).round() as u32).max(4);
+    let h = ((h0 as f64 * scale).round() as u32).max(4);
+
+    let gray = img.resize_exact(w, h, FilterType::Triangle).to_luma8();
+    let raw = gray.as_raw();
+    let stride = w as usize;
+
+    let mut count = 0usize;
+    let mut sum = 0.0f64;
+    let mut sum_sq = 0.0f64;
+
+    for y in 1..(h as usize - 1) {
+        let row_up = (y - 1) * stride;
+        let row_mid = y * stride;
+        let row_dn = (y + 1) * stride;
+        for x in 1..(stride - 1) {
+            let center = raw[row_mid + x] as f64;
+            let lap = raw[row_up + x] as f64
+                + raw[row_dn + x] as f64
+                + raw[row_mid + x - 1] as f64
+                + raw[row_mid + x + 1] as f64
+                - 4.0 * center;
+            sum += lap;
+            sum_sq += lap * lap;
+            count += 1;
+        }
+    }
+
+    if count == 0 {
+        return 0.0;
+    }
+    let mean = sum / count as f64;
+    let variance = (sum_sq / count as f64) - (mean * mean);
+    (variance.max(0.0) * 10.0).round() / 10.0
+}
+
 /// BK-Tree for sub-linear Hamming distance queries on 64-bit perceptual hashes.
 pub struct BkTree {
     root: Option<BkNode>,

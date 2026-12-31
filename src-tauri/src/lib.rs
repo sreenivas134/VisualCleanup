@@ -18,7 +18,7 @@ use tauri::{Emitter, Manager, State};
 
 use crate::cache::AppCache;
 use crate::models::{
-    CleanupReport, CleanupRequest, DuplicateGroup, EnvironmentInfo, QuarantineBatch,
+    CacheStats, CleanupReport, CleanupRequest, DuplicateGroup, EnvironmentInfo, QuarantineBatch,
     SavedSessionSummary, ScanConfig, ScanResult, SmartRule,
 };
 use crate::ranker::pick_best_index_for_rule;
@@ -94,6 +94,36 @@ fn delete_saved_session(
     state
         .cache
         .delete_session(&scan_id)
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn clear_all_sessions(state: State<'_, AppState>) -> Result<usize, String> {
+    state.cache.clear_all_sessions().map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn prune_sessions_policy(
+    state: State<'_, AppState>,
+    max_count: usize,
+    max_age_days: Option<i64>,
+) -> Result<usize, String> {
+    state
+        .cache
+        .prune_sessions_policy(max_count, max_age_days)
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn get_cache_stats(state: State<'_, AppState>) -> Result<CacheStats, String> {
+    state.cache.get_cache_stats().map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn clear_cache(state: State<'_, AppState>) -> Result<(), String> {
+    state
+        .cache
+        .clear_fingerprint_and_thumb_cache()
         .map_err(|e| e.to_string())
 }
 
@@ -239,6 +269,10 @@ pub fn run() {
             list_saved_sessions,
             load_saved_session,
             delete_saved_session,
+            clear_all_sessions,
+            prune_sessions_policy,
+            get_cache_stats,
+            clear_cache,
             compute_smart_selection,
             execute_cleanup,
             list_quarantine_batches,

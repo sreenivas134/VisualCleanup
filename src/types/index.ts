@@ -1,19 +1,39 @@
 export type MediaCategory = "image" | "video" | "other";
 export type MatchKind = "exact" | "compressed" | "similar";
 export type ItemRole = "original" | "exactCopy" | "compressedCopy" | "similarCopy";
-export type SmartRule = "smartKeep" | "highestQuality" | "oldest" | "newest" | "shortestPath";
-export type DeleteMode = "trash" | "quarantine" | "permanent";
-export type ActiveBucket = "overview" | "exact" | "compressed" | "similar" | "quarantine";
+export type SmartRule =
+  | "smartKeep"
+  | "highestQuality"
+  | "sharpest"
+  | "oldest"
+  | "newest"
+  | "shortestPath";
+export type DeleteMode = "trash" | "quarantine" | "hardlink" | "permanent";
+export type ClutterKind = "screenshot" | "blurryPhoto" | "spaceHog";
+export type ActiveBucket =
+  | "overview"
+  | "exact"
+  | "compressed"
+  | "similar"
+  | "folders"
+  | "clutter"
+  | "quarantine";
 export type MediaFilter = "all" | MediaCategory;
 export type SortOption = "reclaimable" | "count" | "largest" | "similarity";
 
 export interface ScanConfig {
   roots: string[];
+  protectedRoots: string[];
+  compareAcrossRootsOnly: boolean;
   includeCompressed: boolean;
   includeSimilar: boolean;
   similarityThreshold: number;
   ignoreSystemJunk: boolean;
+  skipCloudPlaceholders: boolean;
+  scanClutter: boolean;
   minFileSizeBytes: number;
+  maxFileSizeBytes: number | null;
+  excludePatterns: string[];
   preferredFolders: string[];
 }
 
@@ -30,6 +50,7 @@ export interface MediaMetadata {
   cameraModel: string | null;
   hasGps: boolean;
   orientation: number;
+  sharpnessScore: number | null;
 }
 
 export interface CompressionDetails {
@@ -39,12 +60,14 @@ export interface CompressionDetails {
   reencoded: boolean;
   exifStripped: boolean;
   lowerBitrate: boolean;
+  trimmed: boolean;
   summaryLabel: string;
 }
 
 export interface DuplicateItem {
   id: string;
   path: string;
+  root: string;
   relPath: string;
   parentRel: string;
   fileName: string;
@@ -60,6 +83,9 @@ export interface DuplicateItem {
   similarityPct: number;
   compression: CompressionDetails | null;
   livePhotoPairPath: string | null;
+  sidecarPaths: string[];
+  isProtected: boolean;
+  isSharpest: boolean;
 }
 
 export interface DuplicateGroup {
@@ -70,6 +96,38 @@ export interface DuplicateGroup {
   reclaimableBytes: number;
   totalBytes: number;
   avgSimilarityPct: number;
+}
+
+export interface DuplicateFolderEntry {
+  folderPath: string;
+  relPath: string;
+  isProtected: boolean;
+  filePaths: string[];
+}
+
+export interface DuplicateFolderGroup {
+  id: string;
+  fileCount: number;
+  folderBytes: number;
+  reclaimableBytes: number;
+  folders: DuplicateFolderEntry[];
+}
+
+export interface ClutterItem {
+  id: string;
+  path: string;
+  relPath: string;
+  parentRel: string;
+  fileName: string;
+  extension: string;
+  size: number;
+  mtimeMs: number;
+  category: MediaCategory;
+  meta: MediaMetadata;
+  clutterKind: ClutterKind;
+  reason: string;
+  isProtected: boolean;
+  sidecarPaths: string[];
 }
 
 export interface FolderWaste {
@@ -93,6 +151,9 @@ export interface ScanStats {
   videoReclaimableBytes: number;
   otherReclaimableBytes: number;
   skippedUnreadable: number;
+  skippedCloudPlaceholders: number;
+  duplicateFolderGroups: number;
+  clutterItemsCount: number;
   durationMs: number;
   ffmpegAvailable: boolean;
 }
@@ -112,9 +173,12 @@ export interface ScanProgress {
 export interface ScanResult {
   scanId: string;
   roots: string[];
+  protectedRoots: string[];
   createdAt: string;
   stats: ScanStats;
   groups: DuplicateGroup[];
+  duplicateFolders: DuplicateFolderGroup[];
+  clutterItems: ClutterItem[];
   topWastedFolders: FolderWaste[];
 }
 
@@ -132,6 +196,8 @@ export interface CleanupFileTarget {
   expectedMtimeMs: number;
   groupId: string;
   livePhotoPairPath: string | null;
+  sidecarPaths: string[];
+  keepOriginalPath: string | null;
 }
 
 export interface CleanupRequest {
@@ -139,6 +205,11 @@ export interface CleanupRequest {
   targets: CleanupFileTarget[];
   quarantineRoot: string | null;
   includeLivePhotoPairs: boolean;
+  includeSidecars: boolean;
+  preserveEarliestTimestamp: boolean;
+  removeEmptyDirs: boolean;
+  scanRoots: string[];
+  protectedRoots: string[];
 }
 
 export interface CleanupItemOutcome {
@@ -155,6 +226,8 @@ export interface CleanupReport {
   succeeded: number;
   failed: number;
   bytesFreed: number;
+  emptyDirsRemoved: number;
+  timestampsPreserved: number;
   outcomes: CleanupItemOutcome[];
 }
 
@@ -181,4 +254,13 @@ export interface EnvironmentInfo {
   ffprobeAvailable: boolean;
   platform: string;
   cacheDir: string;
+}
+
+export interface CacheStats {
+  dbBytes: number;
+  thumbnailsBytes: number;
+  thumbnailsCount: number;
+  quarantineBytes: number;
+  sessionsCount: number;
+  fingerprintsCount: number;
 }

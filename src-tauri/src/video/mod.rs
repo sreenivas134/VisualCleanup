@@ -183,13 +183,13 @@ pub fn probe_video(path: &Path) -> Option<VideoProbeInfo> {
     })
 }
 
-/// Extract up to 5 evenly-spaced keyframes from a video as in-memory DynamicImages
-/// for perceptual hashing and SSIM compression verification.
+/// Extract up to 7 evenly-spaced keyframes from a video as in-memory DynamicImages
+/// for perceptual hashing, trimmed-clip subsequence matching, and SSIM verification.
 pub fn extract_video_keyframes(path: &Path, duration_sec: f64) -> Vec<DynamicImage> {
     let Some(bin) = ffmpeg_path() else {
         return Vec::new();
     };
-    let fractions = [0.10, 0.30, 0.50, 0.70, 0.90];
+    let fractions = [0.08, 0.22, 0.36, 0.50, 0.64, 0.78, 0.92];
     let mut frames = Vec::with_capacity(fractions.len());
 
     for frac in fractions {

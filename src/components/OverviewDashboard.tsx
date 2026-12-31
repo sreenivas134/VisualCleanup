@@ -8,6 +8,9 @@ import {
   ArrowRight,
   Sparkles,
   CheckCircle2,
+  CloudOff,
+  Folders,
+  Flame,
 } from "lucide-react";
 import { formatBytes } from "../lib/format";
 import { useAppStore } from "../store/useAppStore";
@@ -44,6 +47,24 @@ export function OverviewDashboard() {
   return (
     <div className="flex-1 overflow-y-auto p-6 pb-24">
       <div className="max-w-5xl mx-auto space-y-6">
+        {stats.skippedCloudPlaceholders > 0 && (
+          <div
+            className="rounded-xl px-4 py-2.5 border flex items-center gap-2.5 text-xs"
+            style={{
+              background: "var(--keep-bg)",
+              borderColor: "var(--keep-border)",
+              color: "var(--keep-fg)",
+            }}
+          >
+            <CloudOff className="w-4 h-4 shrink-0" />
+            <span>
+              <strong>Cloud Stub Guard:</strong> Skipped{" "}
+              {stats.skippedCloudPlaceholders.toLocaleString()} cloud-only iCloud/OneDrive
+              placeholder files — zero unwanted downloads triggered.
+            </span>
+          </div>
+        )}
+
         {/* Hero Storage Card */}
         <div
           className="rounded-2xl border p-6"
@@ -205,10 +226,44 @@ export function OverviewDashboard() {
                 {formatBytes(stats.similarReclaimableBytes)}
               </div>
               <div className="text-xs mt-0.5" style={{ color: "var(--text-secondary)" }}>
-                {stats.similarGroups} groups · Review side-by-side before marking
+                {stats.similarGroups} groups · Ranked by optical sharpness
               </div>
             </button>
           </div>
+
+          {(stats.duplicateFolderGroups > 0 || stats.clutterItemsCount > 0) && (
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-3 mt-3">
+              {stats.duplicateFolderGroups > 0 && (
+                <button
+                  type="button"
+                  onClick={() => setActiveBucket("folders")}
+                  className="text-left px-4 py-3 rounded-xl border flex items-center justify-between gap-3 cursor-pointer hover:opacity-95"
+                  style={{ background: "var(--bg-subtle)", borderColor: "var(--border-subtle)" }}
+                >
+                  <span className="inline-flex items-center gap-2.5 text-xs font-semibold">
+                    <Folders className="w-4 h-4" style={{ color: "var(--exact-fg)" }} />
+                    {stats.duplicateFolderGroups} Identical Duplicate Folder
+                    {stats.duplicateFolderGroups > 1 ? "s" : ""} Found
+                  </span>
+                  <ArrowRight className="w-3.5 h-3.5" style={{ color: "var(--text-muted)" }} />
+                </button>
+              )}
+              {stats.clutterItemsCount > 0 && (
+                <button
+                  type="button"
+                  onClick={() => setActiveBucket("clutter")}
+                  className="text-left px-4 py-3 rounded-xl border flex items-center justify-between gap-3 cursor-pointer hover:opacity-95"
+                  style={{ background: "var(--bg-subtle)", borderColor: "var(--border-subtle)" }}
+                >
+                  <span className="inline-flex items-center gap-2.5 text-xs font-semibold">
+                    <Flame className="w-4 h-4" style={{ color: "var(--brand-orbit)" }} />
+                    {stats.clutterItemsCount} Smart Clutter Items (Screenshots, Blurry, Space Hogs)
+                  </span>
+                  <ArrowRight className="w-3.5 h-3.5" style={{ color: "var(--text-muted)" }} />
+                </button>
+              )}
+            </div>
+          )}
         </div>
 
         {/* Bottom 2-Column Breakdown */}

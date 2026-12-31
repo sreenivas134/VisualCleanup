@@ -5,6 +5,7 @@ import {
   Layers,
   ScanSearch,
   ShieldCheck,
+  Shield,
   Clock,
   X,
   Play,
@@ -12,6 +13,9 @@ import {
   CheckCircle2,
   AlertTriangle,
   ArchiveRestore,
+  SlidersHorizontal,
+  CloudOff,
+  Flame,
 } from "lucide-react";
 import { pickFolders } from "../lib/api";
 import { formatBytes, formatRelativeIso, shortFolderName } from "../lib/format";
@@ -29,6 +33,7 @@ export function HomeDropzone() {
     quarantineBatches,
     addRoots,
     removeRoot,
+    toggleProtectedRoot,
     updateConfig,
     runScan,
     cancelScan,
@@ -38,6 +43,9 @@ export function HomeDropzone() {
   } = useAppStore();
 
   const [prefInput, setPrefInput] = useState(config.preferredFolders.join(", "));
+  const [excludeInput, setExcludeInput] = useState(config.excludePatterns.join(", "));
+  const [showAdvanced, setShowAdvanced] = useState(false);
+
   const activeQuarantineCount = quarantineBatches.reduce((sum, b) => sum + b.activeItems, 0);
 
   const handlePickFolders = async () => {
@@ -49,11 +57,22 @@ export function HomeDropzone() {
 
   const handlePrefChange = (val: string) => {
     setPrefInput(val);
-    const list = val
-      .split(",")
-      .map((s) => s.trim())
-      .filter(Boolean);
-    updateConfig({ preferredFolders: list });
+    updateConfig({
+      preferredFolders: val
+        .split(",")
+        .map((s) => s.trim())
+        .filter(Boolean),
+    });
+  };
+
+  const handleExcludeChange = (val: string) => {
+    setExcludeInput(val);
+    updateConfig({
+      excludePatterns: val
+        .split(",")
+        .map((s) => s.trim())
+        .filter(Boolean),
+    });
   };
 
   if (scanning && progress) {
@@ -156,7 +175,7 @@ export function HomeDropzone() {
 
           <p className="text-xs mt-5 flex items-center gap-2" style={{ color: "var(--text-muted)" }}>
             <ShieldCheck className="w-4 h-4 shrink-0" style={{ color: "var(--keep-fg)" }} />
-            Read-only scan — VisualCleanup never modifies or deletes any file until you confirm.
+            Read-only scan — VisualCleanup never modifies files or downloads cloud stubs until you confirm.
           </p>
         </div>
       </div>
@@ -180,14 +199,14 @@ export function HomeDropzone() {
             }}
           >
             <Sparkles className="w-3.5 h-3.5" />
-            Exact · Compressed (SSIM Verified) · Similar Media Cleaner
+            Exact · Compressed (SSIM Verified) · Similar & Mobile Clutter Cleaner
           </div>
           <h1 className="text-3xl font-bold tracking-tight">
             Clean up duplicate photos, videos & files safely
           </h1>
           <p className="text-sm max-w-xl mx-auto" style={{ color: "var(--text-secondary)" }}>
-            Select any phone backup, DCIM folder, SD card, or WhatsApp export. VisualCleanup finds
-            exact twins, accurately tags lower-quality compressed copies, and protects your originals.
+            Select any phone backup, DCIM folder, SD card, or WhatsApp export. Lock master folders
+            as Protected so your archive stays untouched while cleaning duplicates.
           </p>
         </div>
 
@@ -200,7 +219,7 @@ export function HomeDropzone() {
           }}
         >
           <div
-            className="rounded-xl border-2 border-dashed p-7 text-center transition-colors"
+            className="rounded-xl border-2 border-dashed p-6 text-center transition-colors"
             style={{
               borderColor:
                 config.roots.length > 0 ? "var(--exact-border)" : "var(--border-strong)",
@@ -208,10 +227,10 @@ export function HomeDropzone() {
             }}
           >
             <div
-              className="w-12 h-12 rounded-2xl mx-auto mb-3 flex items-center justify-center"
+              className="w-11 h-11 rounded-2xl mx-auto mb-3 flex items-center justify-center"
               style={{ background: "var(--exact-bg)", color: "var(--exact-fg)" }}
             >
-              <FolderPlus className="w-6 h-6" />
+              <FolderPlus className="w-5 h-5" />
             </div>
             <h2 className="text-base font-semibold mb-1">
               {config.roots.length === 0
@@ -219,7 +238,8 @@ export function HomeDropzone() {
                 : `${config.roots.length} folder${config.roots.length > 1 ? "s" : ""} selected`}
             </h2>
             <p className="text-xs mb-4" style={{ color: "var(--text-secondary)" }}>
-              Traverses every subfolder recursively. Add multiple folders to compare backups side by side.
+              Click the shield icon on any folder to lock it as a{" "}
+              <strong>Protected Master</strong> (never modified or deleted).
             </p>
             <button
               type="button"
@@ -232,38 +252,96 @@ export function HomeDropzone() {
             </button>
 
             {config.roots.length > 0 && (
-              <div className="mt-5 flex flex-wrap justify-center gap-2">
-                {config.roots.map((root) => (
-                  <div
-                    key={root}
-                    className="inline-flex items-center gap-2 px-3 py-1.5 rounded-lg text-xs border max-w-full"
-                    style={{
-                      background: "var(--bg-surface)",
-                      borderColor: "var(--border-strong)",
-                    }}
-                  >
-                    <span className="font-medium truncate max-w-xs" title={root}>
-                      {shortFolderName(root)}
-                    </span>
-                    <span className="truncate max-w-[200px]" style={{ color: "var(--text-muted)" }}>
-                      {root}
-                    </span>
-                    <button
-                      type="button"
-                      onClick={() => removeRoot(root)}
-                      aria-label={`Remove ${root}`}
-                      className="p-0.5 rounded hover:opacity-75 cursor-pointer"
-                      style={{ color: "var(--text-secondary)" }}
+              <div className="mt-5 space-y-2 max-w-2xl mx-auto text-left">
+                {config.roots.map((root) => {
+                  const isProtected = config.protectedRoots.includes(root);
+                  return (
+                    <div
+                      key={root}
+                      className="flex items-center justify-between gap-2 px-3 py-2 rounded-xl text-xs border"
+                      style={{
+                        background: isProtected ? "var(--keep-bg)" : "var(--bg-surface)",
+                        borderColor: isProtected ? "var(--keep-border)" : "var(--border-strong)",
+                      }}
                     >
-                      <X className="w-3.5 h-3.5" />
-                    </button>
-                  </div>
-                ))}
+                      <div className="min-w-0 flex items-center gap-2">
+                        <button
+                          type="button"
+                          onClick={() => toggleProtectedRoot(root)}
+                          className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[11px] font-semibold border cursor-pointer shrink-0 transition-colors"
+                          style={
+                            isProtected
+                              ? {
+                                  background: "var(--keep-fg)",
+                                  borderColor: "transparent",
+                                  color: "#fff",
+                                }
+                              : {
+                                  background: "var(--bg-subtle)",
+                                  borderColor: "var(--border-strong)",
+                                  color: "var(--text-secondary)",
+                                }
+                          }
+                          title={
+                            isProtected
+                              ? "Protected Master: files here can never be deleted (click to unlock)"
+                              : "Click to mark as Protected Master folder"
+                          }
+                        >
+                          {isProtected ? (
+                            <>
+                              <ShieldCheck className="w-3 h-3" />
+                              Protected
+                            </>
+                          ) : (
+                            <>
+                              <Shield className="w-3 h-3" />
+                              Cleanable
+                            </>
+                          )}
+                        </button>
+                        <span className="font-semibold truncate">{shortFolderName(root)}</span>
+                        <span
+                          className="truncate hidden sm:inline"
+                          style={{ color: "var(--text-muted)" }}
+                          title={root}
+                        >
+                          {root}
+                        </span>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => removeRoot(root)}
+                        aria-label={`Remove ${root}`}
+                        className="p-1 rounded hover:opacity-75 cursor-pointer shrink-0"
+                        style={{ color: "var(--text-secondary)" }}
+                      >
+                        <X className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
+                  );
+                })}
+
+                {config.roots.length > 1 && (
+                  <label className="flex items-center gap-2 pt-1.5 px-1 text-xs cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={config.compareAcrossRootsOnly}
+                      onChange={(e) =>
+                        updateConfig({ compareAcrossRootsOnly: e.target.checked })
+                      }
+                    />
+                    <span>
+                      <strong>Compare across folders only</strong> (Find Externally — hide internal
+                      duplicates inside a single folder)
+                    </span>
+                  </label>
+                )}
               </div>
             )}
           </div>
 
-          {/* Scan Options */}
+          {/* Scan Mode Options */}
           <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
             <label
               className="flex items-start gap-3 p-3.5 rounded-xl border cursor-pointer"
@@ -283,7 +361,7 @@ export function HomeDropzone() {
               <div>
                 <div className="text-xs font-semibold">Detect & Tag Compressed</div>
                 <div className="text-[11px] mt-0.5" style={{ color: "var(--text-secondary)" }}>
-                  Finds WhatsApp/re-encoded lower-res photos & videos via SSIM + bitrate checks.
+                  SSIM-verified WhatsApp/re-encoded photos & trimmed/compressed videos.
                 </div>
               </div>
             </label>
@@ -304,30 +382,126 @@ export function HomeDropzone() {
                 className="mt-0.5 accent-sky-500"
               />
               <div>
-                <div className="text-xs font-semibold">Find Similar & Bursts</div>
+                <div className="text-xs font-semibold">Similar, Bursts & Sharpness</div>
                 <div className="text-[11px] mt-0.5" style={{ color: "var(--text-secondary)" }}>
-                  Groups burst shots & minor edits separately for safe side-by-side review.
+                  Groups burst shots and scores optical focus sharpness automatically.
                 </div>
               </div>
             </label>
 
-            <div
-              className="p-3.5 rounded-xl border"
-              style={{ background: "var(--bg-subtle)", borderColor: "var(--border-subtle)" }}
+            <label
+              className="flex items-start gap-3 p-3.5 rounded-xl border cursor-pointer"
+              style={{
+                background: config.scanClutter ? "var(--exact-bg)" : "var(--bg-subtle)",
+                borderColor: config.scanClutter ? "var(--exact-border)" : "var(--border-subtle)",
+              }}
             >
-              <label htmlFor="pref-folders" className="block text-xs font-semibold mb-1">
-                Prefer Originals In
-              </label>
               <input
-                id="pref-folders"
-                type="text"
-                value={prefInput}
-                onChange={(e) => handlePrefChange(e.target.value)}
-                placeholder="DCIM, Camera, Originals"
-                className="w-full px-2.5 py-1 rounded-lg text-xs border bg-transparent outline-none"
-                style={{ borderColor: "var(--border-strong)" }}
+                type="checkbox"
+                checked={config.scanClutter}
+                onChange={(e) => updateConfig({ scanClutter: e.target.checked })}
+                className="mt-0.5 accent-violet-600"
               />
-            </div>
+              <div>
+                <div className="text-xs font-semibold flex items-center gap-1">
+                  <Flame className="w-3.5 h-3.5" style={{ color: "var(--brand-orbit)" }} />
+                  Smart Mobile Clutter
+                </div>
+                <div className="text-[11px] mt-0.5" style={{ color: "var(--text-secondary)" }}>
+                  Surfaces old screenshots, blurry photos & top 50 largest space hogs.
+                </div>
+              </div>
+            </label>
+          </div>
+
+          {/* Advanced Exclusions & Cloud Guard Toggle */}
+          <div>
+            <button
+              type="button"
+              onClick={() => setShowAdvanced((v) => !v)}
+              className="inline-flex items-center gap-1.5 text-xs font-medium cursor-pointer hover:underline"
+              style={{ color: "var(--text-secondary)" }}
+            >
+              <SlidersHorizontal className="w-3.5 h-3.5" />
+              {showAdvanced ? "Hide" : "Show"} Advanced Rules, Exclusions & Cloud Guard
+            </button>
+
+            {showAdvanced && (
+              <div
+                className="mt-3 p-4 rounded-xl border grid grid-cols-1 md:grid-cols-2 gap-4 text-xs"
+                style={{ background: "var(--bg-subtle)", borderColor: "var(--border-subtle)" }}
+              >
+                <div>
+                  <label htmlFor="pref-folders" className="block font-semibold mb-1">
+                    Prefer Originals In (comma-separated)
+                  </label>
+                  <input
+                    id="pref-folders"
+                    type="text"
+                    value={prefInput}
+                    onChange={(e) => handlePrefChange(e.target.value)}
+                    placeholder="DCIM, Camera, Originals"
+                    className="w-full px-2.5 py-1.5 rounded-lg border bg-transparent outline-none"
+                    style={{ borderColor: "var(--border-strong)" }}
+                  />
+                </div>
+                <div>
+                  <label htmlFor="exclude-pats" className="block font-semibold mb-1">
+                    Exclude Patterns / Folders (e.g. *.psd, RAW_Backup)
+                  </label>
+                  <input
+                    id="exclude-pats"
+                    type="text"
+                    value={excludeInput}
+                    onChange={(e) => handleExcludeChange(e.target.value)}
+                    placeholder="*.psd, *.ai, RAW_Originals"
+                    className="w-full px-2.5 py-1.5 rounded-lg border bg-transparent outline-none"
+                    style={{ borderColor: "var(--border-strong)" }}
+                  />
+                </div>
+                <div>
+                  <label htmlFor="min-size" className="block font-semibold mb-1">
+                    Minimum File Size
+                  </label>
+                  <select
+                    id="min-size"
+                    value={config.minFileSizeBytes}
+                    onChange={(e) =>
+                      updateConfig({ minFileSizeBytes: Number(e.target.value) })
+                    }
+                    className="w-full px-2.5 py-1.5 rounded-lg border bg-transparent"
+                    style={{ borderColor: "var(--border-strong)", background: "var(--bg-surface)" }}
+                  >
+                    <option value={1}>All non-empty files (&gt; 0 B)</option>
+                    <option value={10240}>10 KB or larger</option>
+                    <option value={102400}>100 KB or larger</option>
+                    <option value={1048576}>1 MB or larger</option>
+                    <option value={10485760}>10 MB or larger</option>
+                  </select>
+                </div>
+                <div className="flex items-center">
+                  <label className="flex items-start gap-2.5 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={config.skipCloudPlaceholders}
+                      onChange={(e) =>
+                        updateConfig({ skipCloudPlaceholders: e.target.checked })
+                      }
+                      className="mt-0.5"
+                    />
+                    <span>
+                      <span className="font-semibold inline-flex items-center gap-1">
+                        <CloudOff className="w-3.5 h-3.5" style={{ color: "var(--keep-fg)" }} />
+                        Skip iCloud / OneDrive placeholders
+                      </span>
+                      <span className="block text-[11px]" style={{ color: "var(--text-secondary)" }}>
+                        Prevents triggering unwanted cloud downloads during scans.
+                      </span>
+                    </span>
+                  </label>
+                </div>
+              </div>
+            )}
           </div>
 
           {error && (
@@ -351,7 +525,7 @@ export function HomeDropzone() {
                 {env?.ffmpegAvailable ? (
                   <>
                     <CheckCircle2 className="w-3.5 h-3.5" style={{ color: "var(--keep-fg)" }} />
-                    FFmpeg ready (HEIC & Video similarity enabled)
+                    FFmpeg ready (HEIC, compressed & trimmed videos enabled)
                   </>
                 ) : (
                   <>
@@ -454,18 +628,18 @@ export function HomeDropzone() {
           {[
             {
               icon: Layers,
-              title: "3-Tier Precision",
-              desc: "Exact BLAKE3, SSIM-verified Compressed copies, and Similar bursts stay neatly separated.",
-            },
-            {
-              icon: Sparkles,
-              title: "Smart Original Lock",
-              desc: "Automatically ranks highest resolution, original EXIF, and Camera/DCIM folders first.",
+              title: "3-Tier Precision + Sharpness",
+              desc: "Exact BLAKE3, SSIM-verified Compressed/Trimmed copies, and optical sharpness ranking.",
             },
             {
               icon: ShieldCheck,
-              title: "Zero-Regret Safety",
-              desc: "Move to OS Trash or reversible Quarantine with pre-delete verification & Last-Copy Guard.",
+              title: "Protected Master Locks",
+              desc: "Tag archive folders as Protected so duplicates are only ever cleaned from drop folders.",
+            },
+            {
+              icon: CloudOff,
+              title: "Cloud-Safe & Sidecar Aware",
+              desc: "Skips iCloud/OneDrive stubs, cleans Takeout .json & .AAE sidecars, and preserves dates.",
             },
           ].map((f) => (
             <div
@@ -473,7 +647,7 @@ export function HomeDropzone() {
               className="rounded-xl p-4 border"
               style={{ background: "var(--bg-surface)", borderColor: "var(--border-subtle)" }}
             >
-              <f.icon className="w-4 h-4 mb-2" style={{ color: "var(--exact-fg)" }} />
+              <f.icon className="w-4 h-4 mb-2" style={{ color: "var(--brand-orbit)" }} />
               <div className="text-xs font-semibold mb-1">{f.title}</div>
               <div className="text-[11px] leading-relaxed" style={{ color: "var(--text-secondary)" }}>
                 {f.desc}

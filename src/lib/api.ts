@@ -2,6 +2,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import { open, save } from "@tauri-apps/plugin-dialog";
 import type {
+  CacheStats,
   CleanupReport,
   CleanupRequest,
   DuplicateGroup,
@@ -53,6 +54,11 @@ export const api = {
     invoke<ScanResult | null>("load_saved_session", { scanId }),
   deleteSavedSession: (scanId: string) =>
     invoke<void>("delete_saved_session", { scanId }),
+  clearAllSessions: () => invoke<number>("clear_all_sessions"),
+  pruneSessionsPolicy: (maxCount: number, maxAgeDays: number | null) =>
+    invoke<number>("prune_sessions_policy", { maxCount, maxAgeDays }),
+  getCacheStats: () => invoke<CacheStats>("get_cache_stats"),
+  clearCache: () => invoke<void>("clear_cache"),
   computeSmartSelection: (groups: DuplicateGroup[], rule: SmartRule) =>
     invoke<[string, string][]>("compute_smart_selection", { groups, rule }),
   executeCleanup: (request: CleanupRequest) =>
