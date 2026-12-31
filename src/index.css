@@ -1,0 +1,146 @@
+@import "tailwindcss";
+
+:root {
+  color-scheme: light dark;
+
+  &:has(> head > meta[name="color-scheme"][content="dark"]) {
+    color-scheme: dark;
+  }
+  &:has(> head > meta[name="color-scheme"][content="light"]) {
+    color-scheme: light;
+  }
+
+  /* Calm Studio neutral color-accurate tokens */
+  --bg-canvas: light-dark(#f5f6f8, #0d1016);
+  --bg-surface: light-dark(#ffffff, #141821);
+  --bg-elevated: light-dark(#eef1f5, #1b212e);
+  --bg-subtle: light-dark(#f8f9fb, #11151d);
+  --bg-hover: light-dark(rgba(15, 23, 42, 0.05), rgba(255, 255, 255, 0.06));
+  --border-subtle: light-dark(rgba(15, 23, 42, 0.09), rgba(255, 255, 255, 0.08));
+  --border-strong: light-dark(rgba(15, 23, 42, 0.16), rgba(255, 255, 255, 0.15));
+
+  --text-primary: light-dark(#0f172a, #f1f5f9);
+  --text-secondary: light-dark(#475569, #94a3b8);
+  --text-muted: light-dark(#64748b, #64748b);
+
+  /* Semantic roles */
+  --keep-fg: light-dark(#15803d, #4ade80);
+  --keep-bg: light-dark(rgba(22, 163, 74, 0.11), rgba(34, 197, 94, 0.14));
+  --keep-border: light-dark(rgba(22, 163, 74, 0.35), rgba(34, 197, 94, 0.4));
+
+  --compressed-fg: light-dark(#b45309, #fbbf24);
+  --compressed-bg: light-dark(rgba(217, 119, 6, 0.12), rgba(245, 158, 11, 0.15));
+  --compressed-border: light-dark(rgba(217, 119, 6, 0.34), rgba(245, 158, 11, 0.42));
+
+  --exact-fg: light-dark(#4338ca, #818cf8);
+  --exact-bg: light-dark(rgba(79, 70, 229, 0.11), rgba(99, 102, 241, 0.16));
+  --exact-border: light-dark(rgba(79, 70, 229, 0.32), rgba(99, 102, 241, 0.4));
+
+  --similar-fg: light-dark(#0369a1, #38bdf8);
+  --similar-bg: light-dark(rgba(2, 132, 199, 0.11), rgba(56, 189, 248, 0.15));
+  --similar-border: light-dark(rgba(2, 132, 199, 0.32), rgba(56, 189, 248, 0.4));
+
+  --delete-fg: light-dark(#be123c, #fb7185);
+  --delete-bg: light-dark(rgba(225, 29, 72, 0.1), rgba(244, 63, 94, 0.15));
+  --delete-border: light-dark(rgba(225, 29, 72, 0.42), rgba(244, 63, 94, 0.5));
+
+  --accent: light-dark(#4f46e5, #6366f1);
+  --accent-hover: light-dark(#4338ca, #818cf8);
+}
+
+* {
+  box-sizing: border-box;
+}
+
+html,
+body,
+#root {
+  height: 100%;
+  margin: 0;
+  padding: 0;
+  background-color: var(--bg-canvas);
+  color: var(--text-primary);
+  font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Inter", "Segoe UI", Roboto, sans-serif;
+  -webkit-font-smoothing: antialiased;
+  overflow: hidden;
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+/* Extension-preserving single-line filename truncation */
+.filename-truncate {
+  display: inline-flex;
+  max-inline-size: 100%;
+  white-space: nowrap;
+  min-inline-size: 0;
+}
+
+.filename-truncate > .filename-stem {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.filename-truncate > .filename-ext {
+  flex-shrink: 0;
+}
+
+/* Native <dialog> modal scroll containment & backdrop */
+dialog:modal {
+  overscroll-behavior: contain;
+  border: none;
+  padding: 0;
+  background: transparent;
+  color: var(--text-primary);
+  max-width: 100vw;
+  max-height: 100vh;
+}
+
+dialog::backdrop {
+  overflow: hidden;
+  overscroll-behavior: contain;
+  background: rgba(6, 9, 14, 0.76);
+  backdrop-filter: blur(8px);
+}
+
+/* Responsive file table with sticky headers */
+.vc-table-wrapper {
+  overflow: auto;
+  max-inline-size: 100%;
+  container-type: inline-size;
+}
+
+.vc-table-wrapper table {
+  width: 100%;
+  border-collapse: separate;
+  border-spacing: 0;
+  table-layout: fixed;
+}
+
+.vc-table-wrapper thead {
+  position: sticky;
+  inset-block-start: 0;
+  z-index: 2;
+  background: var(--bg-elevated);
+}
+
+/* Subtle custom scrollbar */
+::-webkit-scrollbar {
+  width: 8px;
+  height: 8px;
+}
+
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+::-webkit-scrollbar-thumb {
+  background: var(--border-strong);
+  border-radius: 999px;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: var(--text-muted);
+}
