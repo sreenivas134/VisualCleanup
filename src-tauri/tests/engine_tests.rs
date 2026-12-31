@@ -139,6 +139,23 @@ fn detects_exact_and_compressed_and_quarantines_safely() {
     assert_eq!(report.failed, 0);
     assert!(!wa_copy_path.exists(), "File should be moved to Quarantine");
 
+    // Verify loading the saved session automatically prunes the removed compressed copy
+    // and updates reclaimable bytes in SQLite!
+    let reloaded = cache.load_session("test-scan").unwrap().unwrap();
+    assert!(
+        reloaded
+            .groups
+            .iter()
+            .all(|g| g.match_kind != MatchKind::Compressed),
+        "Resolved Compressed group should be pruned from saved session after cleanup"
+    );
+    let summary_after = cache.list_sessions().unwrap();
+    assert_eq!(summary_after[0].total_groups, reloaded.groups.len());
+    assert_eq!(
+        summary_after[0].reclaimable_bytes,
+        reloaded.stats.total_reclaimable_bytes
+    );
+
     let restored = restore_quarantine_batch(&report.batch_id, &cache).unwrap();
     assert_eq!(restored, 1);
     assert!(wa_copy_path.exists(), "File should be restored from Quarantine");

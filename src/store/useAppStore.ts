@@ -345,8 +345,10 @@ export const useAppStore = create<AppStore>((set, get) => ({
       if (!result) return;
       const markedIds = buildInitialMarks(result.groups);
       const firstGroup = result.groups[0] ?? null;
+      const savedSessions = await api.listSavedSessions().catch(() => get().savedSessions);
       set((s) => ({
         result,
+        savedSessions,
         config: {
           ...s.config,
           roots: result.roots,
@@ -706,19 +708,26 @@ export const useAppStore = create<AppStore>((set, get) => ({
         },
       };
 
-      const [quarantineBatches, cacheStats] = await Promise.all([
+      // Persist reconciled session to SQLite so Recent Sessions reflects real remaining reclaimable bytes
+      const reconciledResult = await api
+        .updateSavedSession(updatedResult)
+        .catch(() => updatedResult);
+
+      const [quarantineBatches, cacheStats, savedSessions] = await Promise.all([
         api.listQuarantineBatches().catch(() => get().quarantineBatches),
         api.getCacheStats().catch(() => get().cacheStats),
+        api.listSavedSessions().catch(() => get().savedSessions),
       ]);
 
       set({
         cleaning: false,
-        result: updatedResult,
+        result: reconciledResult,
         markedIds: nextMarks,
         markedClutterIds: nextClutterMarks,
         lastCleanupReport: report,
         quarantineBatches,
         cacheStats,
+        savedSessions,
       });
     } catch (e) {
       set({

@@ -52,6 +52,8 @@ export const api = {
   listSavedSessions: () => invoke<SavedSessionSummary[]>("list_saved_sessions"),
   loadSavedSession: (scanId: string) =>
     invoke<ScanResult | null>("load_saved_session", { scanId }),
+  updateSavedSession: (result: ScanResult) =>
+    invoke<ScanResult>("update_saved_session", { result }),
   deleteSavedSession: (scanId: string) =>
     invoke<void>("delete_saved_session", { scanId }),
   clearAllSessions: () => invoke<number>("clear_all_sessions"),

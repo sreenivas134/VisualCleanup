@@ -88,6 +88,17 @@ fn load_saved_session(
 }
 
 #[tauri::command]
+fn update_saved_session(
+    state: State<'_, AppState>,
+    result: ScanResult,
+) -> Result<ScanResult, String> {
+    state
+        .cache
+        .update_and_reconcile_session(result)
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
 fn delete_saved_session(
     state: State<'_, AppState>,
     scan_id: String,
@@ -272,6 +283,7 @@ pub fn run() {
             cancel_scan,
             list_saved_sessions,
             load_saved_session,
+            update_saved_session,
             delete_saved_session,
             clear_all_sessions,
             prune_sessions_policy,
