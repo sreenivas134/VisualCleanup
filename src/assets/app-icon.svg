@@ -1,0 +1,118 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" width="1024" height="1024" fill="none">
+  <defs>
+    <!-- Studio midnight backdrop matching srishti.io dark palette -->
+    <linearGradient id="bg" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#1b1633"/>
+      <stop offset="50%" stop-color="#111524"/>
+      <stop offset="100%" stop-color="#090c14"/>
+    </linearGradient>
+
+    <!-- Subtle electric violet studio glow -->
+    <radialGradient id="aura" cx="50%" cy="32%" r="58%">
+      <stop offset="0%" stop-color="#8204ff" stop-opacity="0.38"/>
+      <stop offset="55%" stop-color="#6300c6" stop-opacity="0.12"/>
+      <stop offset="100%" stop-color="#6300c6" stop-opacity="0"/>
+    </radialGradient>
+
+    <!-- Signature srishti.io electric violet -> lavender orbit gradient (in 0..64 coords) -->
+    <linearGradient id="orbitGrad" x1="8" y1="8" x2="56" y2="56" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#e8d6ff"/>
+      <stop offset="48%" stop-color="#b47cff"/>
+      <stop offset="100%" stop-color="#7c2ae8"/>
+    </linearGradient>
+
+    <!-- Front pristine Original card fill -->
+    <linearGradient id="cardBg" x1="22" y1="22" x2="48" y2="48" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#22273c"/>
+      <stop offset="100%" stop-color="#121624"/>
+    </linearGradient>
+
+    <!-- Flowing srishti S-wave ribbon inside Original frame -->
+    <linearGradient id="waveGrad" x1="25" y1="31" x2="45" y2="44" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#ffffff"/>
+      <stop offset="100%" stop-color="#d6baff"/>
+    </linearGradient>
+
+    <!-- Cleanup precision sparkle -->
+    <linearGradient id="sparkGrad" x1="42" y1="15" x2="52" y2="25" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#ffffff"/>
+      <stop offset="55%" stop-color="#e8d6ff"/>
+      <stop offset="100%" stop-color="#4ade80"/>
+    </linearGradient>
+  </defs>
+
+  <!-- macOS-proportioned rounded squircle tile -->
+  <rect x="64" y="64" width="896" height="896" rx="206" fill="url(#bg)"/>
+  <rect x="64" y="64" width="896" height="896" rx="206" fill="url(#aura)"/>
+  <rect x="66" y="66" width="892" height="892" rx="204" stroke="#d0bcff" stroke-opacity="0.18" stroke-width="4"/>
+
+  <!-- Exact srishti.io dual orbit arcs + balanced deduplication emblem (centered at 512,512) -->
+  <g transform="translate(115.2, 115.2) scale(12.4)">
+    <!-- srishti.io signature outer dual orbit arcs -->
+    <path
+      d="M 9.5 19 A 26 26 0 0 1 54.5 19"
+      stroke="url(#orbitGrad)"
+      stroke-width="3.6"
+      stroke-linecap="round"
+    />
+    <path
+      d="M 54.5 45 A 26 26 0 0 1 9.5 45"
+      stroke="url(#orbitGrad)"
+      stroke-width="3.6"
+      stroke-linecap="round"
+    />
+
+    <!-- Ghost duplicate frame (offset up-left, dashed lavender) -->
+    <rect
+      x="15.2"
+      y="17.2"
+      width="22.4"
+      height="19.6"
+      rx="4.4"
+      fill="#8204ff"
+      fill-opacity="0.15"
+      stroke="#d0bcff"
+      stroke-opacity="0.52"
+      stroke-width="1.65"
+      stroke-dasharray="3 2.1"
+    />
+    <circle cx="21.4" cy="23.4" r="1.65" fill="#d0bcff" fill-opacity="0.38"/>
+
+    <!-- Soft unclipped ambient shadow behind front card -->
+    <rect
+      x="24.2"
+      y="26.2"
+      width="24.4"
+      height="21.2"
+      rx="5.4"
+      fill="#05070e"
+      fill-opacity="0.48"
+    />
+
+    <!-- Front pristine Original media frame -->
+    <rect
+      x="23.2"
+      y="24.4"
+      width="24.4"
+      height="21.2"
+      rx="4.8"
+      fill="url(#cardBg)"
+      stroke="#f4f4f8"
+      stroke-width="2.3"
+    />
+
+    <!-- Flowing srishti-inspired landscape wave inside Original frame -->
+    <path
+      d="M 26.8 40.9 C 30.6 34.7 35.4 36.8 39.0 32.2 C 41.0 29.6 42.9 31.6 44.2 34.2 L 44.2 41.5 C 44.2 42.3 43.5 42.9 42.7 42.9 L 28.2 42.9 C 27.1 42.9 26.3 41.8 26.8 40.9 Z"
+      fill="url(#waveGrad)"
+    />
+    <!-- Luminous lens/sun accent -->
+    <circle cx="31.5" cy="30.8" r="2.15" fill="#d6baff"/>
+
+    <!-- Refined 4-point cleanup sparkle nestled cleanly inside upper-right breathing space -->
+    <path
+      d="M 45.2 15.2 L 46.3 18.5 L 49.6 19.6 L 46.3 20.7 L 45.2 24.0 L 44.1 20.7 L 40.8 19.6 L 44.1 18.5 Z"
+      fill="url(#sparkGrad)"
+    />
+  </g>
+</svg>

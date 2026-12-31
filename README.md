@@ -35,6 +35,10 @@ pnpm tauri dev
 ### Build Cross-Platform Production Installers
 
 ```sh
+# macOS (reliable DMG build without Finder AppleScript automation prompts)
+pnpm build:dmg
+
+# Windows / Linux (or full Tauri bundle)
 pnpm tauri build
 ```
 

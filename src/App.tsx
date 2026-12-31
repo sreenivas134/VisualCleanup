@@ -7,12 +7,12 @@ import {
   FolderSync,
   Undo2,
   Trash2,
-  Sparkles,
   X,
 } from "lucide-react";
 import { formatBytes, shortFolderName } from "./lib/format";
 import { getResolvedScheme, toggleColorScheme } from "./lib/theme";
 import { useAppStore } from "./store/useAppStore";
+import { BrandLogo } from "./components/BrandLogo";
 import { HomeDropzone } from "./components/HomeDropzone";
 import { Sidebar } from "./components/Sidebar";
 import { OverviewDashboard } from "./components/OverviewDashboard";
@@ -144,15 +144,9 @@ export function App() {
           <button
             type="button"
             onClick={resetToHome}
-            className="flex items-center gap-2 font-semibold text-sm cursor-pointer hover:opacity-85 shrink-0"
+            className="flex items-center cursor-pointer hover:opacity-90 shrink-0"
           >
-            <span
-              className="w-7 h-7 rounded-lg flex items-center justify-center text-white"
-              style={{ background: "linear-gradient(135deg, #4f46e5, #16a34a)" }}
-            >
-              <Sparkles className="w-4 h-4" />
-            </span>
-            <span>VisualCleanup</span>
+            <BrandLogo size="sm" showWordmark showSubBrand />
           </button>
 
           {showWorkspace && result && (

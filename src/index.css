@@ -44,8 +44,13 @@
   --delete-bg: light-dark(rgba(225, 29, 72, 0.1), rgba(244, 63, 94, 0.15));
   --delete-border: light-dark(rgba(225, 29, 72, 0.42), rgba(244, 63, 94, 0.5));
 
-  --accent: light-dark(#4f46e5, #6366f1);
-  --accent-hover: light-dark(#4338ca, #818cf8);
+  --accent: light-dark(#6300c6, #8204ff);
+  --accent-hover: light-dark(#5200a6, #9b3dff);
+
+  /* srishti.io brand family tokens */
+  --brand-orbit: light-dark(#6300c6, #d0bcff);
+  --brand-mark: light-dark(#111c2d, #f4f4f8);
+  --brand-ghost-fill: light-dark(rgba(99, 0, 198, 0.08), rgba(130, 4, 255, 0.16));
 }
 
 * {

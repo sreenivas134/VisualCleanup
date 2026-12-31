@@ -2,16 +2,34 @@
 node_modules/
 .pnpm-store/
 
-# Frontend build outputs
+# Frontend build outputs & caches
 dist/
 dist-ssr/
+.vite/
+*.tsbuildinfo
 *.local
 
-# Rust / Tauri build artifacts
+# Rust / Tauri build artifacts & generated outputs
 src-tauri/target/
 src-tauri/gen/schemas/
+src-tauri/binaries/
 target/
 **/*.rs.bk
+
+# Unused mobile & Windows Store generated icon sets (keep desktop icons)
+src-tauri/icons/android/
+src-tauri/icons/ios/
+src-tauri/icons/Square*Logo.png
+src-tauri/icons/StoreLogo.png
+
+# Packaged installers & disk images
+*.dmg
+*.app/
+*.msi
+*.AppImage
+*.deb
+*.rpm
+rw.*.dmg
 
 # Logs
 logs/
@@ -42,9 +60,11 @@ Desktop.ini
 *.sln
 *.sw?
 
-# Local app quarantine / test scratch
+# Local app quarantine, caches & test scratch
 _VisualCleanup_Quarantine/
 *.sqlite
 *.db
 *.db-shm
 *.db-wal
+*.tmp
+*.tmp.jpg

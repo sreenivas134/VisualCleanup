@@ -16,6 +16,7 @@ import {
 import { pickFolders } from "../lib/api";
 import { formatBytes, formatRelativeIso, shortFolderName } from "../lib/format";
 import { useAppStore } from "../store/useAppStore";
+import { BrandLogo } from "./BrandLogo";
 
 export function HomeDropzone() {
   const {
@@ -166,12 +167,15 @@ export function HomeDropzone() {
       <div className="max-w-4xl mx-auto space-y-6">
         {/* Hero Header */}
         <div className="text-center space-y-2.5 pt-2">
+          <div className="flex justify-center mb-1">
+            <BrandLogo size="lg" showWordmark={false} />
+          </div>
           <div
             className="inline-flex items-center gap-2 px-3 py-1 rounded-full text-xs font-medium border"
             style={{
               background: "var(--exact-bg)",
               borderColor: "var(--exact-border)",
-              color: "var(--exact-fg)",
+              color: "var(--brand-orbit)",
             }}
           >
             <Sparkles className="w-3.5 h-3.5" />

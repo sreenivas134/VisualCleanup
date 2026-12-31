@@ -1,0 +1,32 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" fill="none">
+  <style>
+    .orbit { stroke: #6300c6; }
+    .ghost { stroke: #6300c6; stroke-opacity: 0.45; fill: #6300c6; fill-opacity: 0.08; }
+    .frame { stroke: #111c2d; fill: #f9f9ff; }
+    .mark { fill: #111c2d; }
+    .spark { fill: #6300c6; }
+    @media (prefers-color-scheme: dark) {
+      .orbit { stroke: #d0bcff; }
+      .ghost { stroke: #d0bcff; stroke-opacity: 0.48; fill: #8204ff; fill-opacity: 0.16; }
+      .frame { stroke: #f4f4f8; fill: #141821; }
+      .mark { fill: #f4f4f8; }
+      .spark { fill: #d0bcff; }
+    }
+  </style>
+  <!-- srishti.io signature outer dual orbit arcs -->
+  <path class="orbit" d="M 9.5 19 A 26 26 0 0 1 54.5 19" stroke-width="3.9" stroke-linecap="round"/>
+  <path class="orbit" d="M 54.5 45 A 26 26 0 0 1 9.5 45" stroke-width="3.9" stroke-linecap="round"/>
+
+  <!-- Ghost duplicate frame behind -->
+  <rect class="ghost" x="15.2" y="17.2" width="22.4" height="19.6" rx="4.4" stroke-width="1.8" stroke-dasharray="3 2.1"/>
+
+  <!-- Front pristine Original media frame -->
+  <rect class="frame" x="23.2" y="24.4" width="24.4" height="21.2" rx="4.8" stroke-width="2.5"/>
+
+  <!-- srishti-inspired flowing S-wave landscape & focal dot -->
+  <path class="mark" d="M 26.8 40.9 C 30.6 34.7 35.4 36.8 39.0 32.2 C 41.0 29.6 42.9 31.6 44.2 34.2 L 44.2 41.5 C 44.2 42.3 43.5 42.9 42.7 42.9 L 28.2 42.9 C 27.1 42.9 26.3 41.8 26.8 40.9 Z"/>
+  <circle class="spark" cx="31.5" cy="30.8" r="2.15"/>
+
+  <!-- Refined 4-point cleanup sparkle -->
+  <path class="spark" d="M 45.2 15.2 L 46.3 18.5 L 49.6 19.6 L 46.3 20.7 L 45.2 24.0 L 44.1 20.7 L 40.8 19.6 L 44.1 18.5 Z"/>
+</svg>
