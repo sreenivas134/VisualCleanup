@@ -23,15 +23,16 @@ jobs:
               src-tauri/target/release/bundle/nsis/*.exe
               src-tauri/target/release/bundle/msi/*.msi
               src-tauri/target/release/visual-cleanup.exe
-          - platform: macos-latest
-            label: macos-arm64
-            bundle_glob: |
-              src-tauri/target/release/bundle/dmg/*.dmg
-          - platform: ubuntu-22.04
-            label: linux-x64
-            bundle_glob: |
-              src-tauri/target/release/bundle/deb/*.deb
-              src-tauri/target/release/bundle/appimage/*.AppImage
+          # Disabled for now — uncomment to re-enable macOS and Linux builds
+          # - platform: macos-latest
+          #   label: macos-arm64
+          #   bundle_glob: |
+          #     src-tauri/target/release/bundle/dmg/*.dmg
+          # - platform: ubuntu-22.04
+          #   label: linux-x64
+          #   bundle_glob: |
+          #     src-tauri/target/release/bundle/deb/*.deb
+          #     src-tauri/target/release/bundle/appimage/*.AppImage
 
     runs-on: ${{ matrix.platform }}
 
