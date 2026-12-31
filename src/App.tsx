@@ -173,25 +173,25 @@ export function App() {
 
   return (
     <div className="h-screen w-screen flex flex-col overflow-hidden">
-      {/* Top Studio Header Bar (52px) */}
+      {/* Top Studio Header Bar (64px) */}
       <header
-        className="h-13 px-4 border-b flex items-center justify-between gap-4 shrink-0 select-none"
+        className="h-16 px-5 border-b flex items-center justify-between gap-4 shrink-0 select-none"
         style={{ background: "var(--bg-surface)", borderColor: "var(--border-subtle)" }}
       >
-        <div className="flex items-center gap-3 min-w-0">
+        <div className="flex items-center gap-3.5 min-w-0">
           <button
             type="button"
             onClick={resetToHome}
             className="flex items-center cursor-pointer hover:opacity-90 shrink-0"
           >
-            <BrandLogo size="sm" showWordmark showSubBrand />
+            <BrandLogo size="md" showWordmark showSubBrand />
           </button>
 
           {showWorkspace && result && (
             <>
               <span style={{ color: "var(--border-strong)" }}>/</span>
               <div
-                className="inline-flex items-center gap-2 px-2.5 py-1 rounded-lg text-xs border max-w-xs"
+                className="inline-flex items-center gap-2.5 px-3 py-1.5 rounded-xl text-xs border max-w-xs"
                 style={{ background: "var(--bg-subtle)", borderColor: "var(--border-subtle)" }}
                 title={result.roots.join("\n")}
               >
@@ -204,7 +204,7 @@ export function App() {
                   className="inline-flex items-center gap-1 text-[11px] font-medium cursor-pointer hover:underline shrink-0"
                   style={{ color: "var(--exact-fg)" }}
                 >
-                  <FolderSync className="w-3 h-3" />
+                  <FolderSync className="w-3.5 h-3.5" />
                   New Scan
                 </button>
               </div>
@@ -216,7 +216,7 @@ export function App() {
         {showWorkspace && (
           <div className="flex-1 max-w-md relative">
             <Search
-              className="w-3.5 h-3.5 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none"
+              className="w-4 h-4 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none"
               style={{ color: "var(--text-muted)" }}
             />
             <input
@@ -224,7 +224,7 @@ export function App() {
               value={searchQuery}
               onChange={(e) => setSearchQuery(e.target.value)}
               placeholder="Filter by filename, folder (e.g. WhatsApp), or format…"
-              className="w-full pl-8 pr-7 py-1.5 rounded-xl text-xs border outline-none"
+              className="w-full pl-9 pr-8 py-2 rounded-xl text-xs border outline-none"
               style={{
                 background: "var(--bg-subtle)",
                 borderColor: "var(--border-subtle)",
@@ -245,7 +245,7 @@ export function App() {
         )}
 
         {/* Right Controls */}
-        <div className="flex items-center gap-1.5 shrink-0">
+        <div className="flex items-center gap-2 shrink-0">
           {showWorkspace &&
             (activeBucket === "exact" ||
               activeBucket === "compressed" ||
@@ -253,7 +253,7 @@ export function App() {
               <button
                 type="button"
                 onClick={toggleInspector}
-                className="p-2 rounded-lg border cursor-pointer transition-colors"
+                className="p-2.5 rounded-xl border cursor-pointer transition-colors"
                 style={{
                   background: inspectorOpen ? "var(--exact-bg)" : "transparent",
                   borderColor: inspectorOpen ? "var(--exact-border)" : "var(--border-subtle)",
@@ -268,7 +268,7 @@ export function App() {
           <button
             type="button"
             onClick={() => setShortcutsOpen(true)}
-            className="p-2 rounded-lg border cursor-pointer transition-colors"
+            className="p-2.5 rounded-xl border cursor-pointer transition-colors"
             style={{ borderColor: "var(--border-subtle)", color: "var(--text-secondary)" }}
             title="Keyboard shortcuts (?)"
             aria-label="Keyboard shortcuts"
@@ -278,7 +278,7 @@ export function App() {
           <button
             type="button"
             onClick={() => setSettingsOpen(true)}
-            className="p-2 rounded-lg border cursor-pointer transition-colors"
+            className="p-2.5 rounded-xl border cursor-pointer transition-colors"
             style={{ borderColor: "var(--border-subtle)", color: "var(--text-secondary)" }}
             title="Settings & Cache Manager"
             aria-label="Settings and Cache Manager"
@@ -288,7 +288,7 @@ export function App() {
           <button
             type="button"
             onClick={() => setRenderedTheme(toggleColorScheme())}
-            className="p-2 rounded-lg border cursor-pointer transition-colors"
+            className="p-2.5 rounded-xl border cursor-pointer transition-colors"
             style={{ borderColor: "var(--border-subtle)", color: "var(--text-secondary)" }}
             title={renderedTheme === "dark" ? "Switch to light mode" : "Switch to dark mode"}
             aria-label={renderedTheme === "dark" ? "Switch to light mode" : "Switch to dark mode"}

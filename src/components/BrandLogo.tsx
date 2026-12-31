@@ -6,9 +6,15 @@ interface BrandLogoProps {
 }
 
 const ICON_SIZES = {
-  sm: "w-7 h-7",
-  md: "w-8 h-8",
+  sm: "w-8 h-8",
+  md: "w-10 h-10",
   lg: "w-12 h-12",
+};
+
+const WORDMARK_SIZES = {
+  sm: "text-base",
+  md: "text-lg",
+  lg: "text-xl",
 };
 
 /**
@@ -17,13 +23,13 @@ const ICON_SIZES = {
  * framing a ghost duplicate layer swept behind a crisp Original media frame.
  */
 export function BrandLogo({
-  size = "sm",
+  size = "md",
   showWordmark = true,
   showSubBrand = false,
   className = "",
 }: BrandLogoProps) {
   return (
-    <span className={`inline-flex items-center gap-2.5 select-none group ${className}`}>
+    <span className={`inline-flex items-center gap-3 select-none group ${className}`}>
       <svg
         viewBox="0 0 64 64"
         fill="none"
@@ -86,13 +92,13 @@ export function BrandLogo({
       </svg>
 
       {showWordmark && (
-        <span className="flex flex-col leading-none">
-          <span className="font-bold tracking-tight text-sm">
+        <span className="flex flex-col leading-none text-left">
+          <span className={`font-extrabold tracking-tight ${WORDMARK_SIZES[size]}`}>
             Visual<span style={{ color: "var(--brand-orbit)" }}>Cleanup</span>
           </span>
           {showSubBrand && (
             <span
-              className="text-[10px] font-medium tracking-tight mt-0.5"
+              className="text-[11px] font-medium tracking-tight mt-0.5"
               style={{ color: "var(--text-muted)" }}
             >
               by srishti.io
