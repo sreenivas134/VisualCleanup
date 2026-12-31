@@ -311,6 +311,18 @@ pub struct ScanProgress {
     pub groups_found: usize,
     pub reclaimable_bytes: u64,
     pub percent: f64,
+    #[serde(default)]
+    pub phase_completed: usize,
+    #[serde(default)]
+    pub phase_total: usize,
+    #[serde(default)]
+    pub eta_seconds: Option<u64>,
+    #[serde(default)]
+    pub items_per_sec: Option<f64>,
+    #[serde(default)]
+    pub current_item: Option<String>,
+    #[serde(default)]
+    pub awake_lock_active: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

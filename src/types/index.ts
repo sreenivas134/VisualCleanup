@@ -168,6 +168,12 @@ export interface ScanProgress {
   groupsFound: number;
   reclaimableBytes: number;
   percent: number;
+  phaseCompleted: number;
+  phaseTotal: number;
+  etaSeconds: number | null;
+  itemsPerSec: number | null;
+  currentItem: string | null;
+  awakeLockActive: boolean;
 }
 
 export interface ScanResult {

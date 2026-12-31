@@ -16,9 +16,11 @@ import {
   SlidersHorizontal,
   CloudOff,
   Flame,
+  Coffee,
+  Timer,
 } from "lucide-react";
 import { pickFolders } from "../lib/api";
-import { formatBytes, formatRelativeIso, shortFolderName } from "../lib/format";
+import { formatBytes, formatEta, formatRelativeIso, shortFolderName } from "../lib/format";
 import { useAppStore } from "../store/useAppStore";
 import { BrandLogo } from "./BrandLogo";
 
@@ -113,18 +115,50 @@ export function HomeDropzone() {
             </button>
           </div>
 
+          {/* Progress Header with Live Percentage, ETA & Speed */}
+          <div className="flex items-center justify-between text-xs mb-2 tabular-nums">
+            <span className="font-semibold">
+              {Math.round(progress.percent)}%
+              {progress.phaseTotal > 0
+                ? ` · ${progress.phaseCompleted.toLocaleString()} / ${progress.phaseTotal.toLocaleString()}`
+                : ""}
+            </span>
+            <span className="inline-flex items-center gap-3" style={{ color: "var(--text-secondary)" }}>
+              {progress.itemsPerSec != null && progress.itemsPerSec > 0 && (
+                <span>{progress.itemsPerSec.toFixed(1)} files/s</span>
+              )}
+              <span
+                className="inline-flex items-center gap-1 font-semibold"
+                style={{ color: "var(--brand-orbit)" }}
+              >
+                <Timer className="w-3.5 h-3.5" />
+                {formatEta(progress.etaSeconds)}
+              </span>
+            </span>
+          </div>
+
           <div
-            className="h-2.5 w-full rounded-full overflow-hidden mb-6"
+            className="h-2.5 w-full rounded-full overflow-hidden mb-3"
             style={{ background: "var(--bg-elevated)" }}
           >
             <div
-              className="h-full rounded-full transition-all duration-300"
+              className="h-full rounded-full transition-all duration-200"
               style={{
                 width: `${Math.max(4, Math.min(100, progress.percent))}%`,
                 background: "linear-gradient(90deg, var(--accent), var(--compressed-fg))",
               }}
             />
           </div>
+
+          {progress.currentItem && (
+            <div
+              className="text-[11px] font-mono truncate mb-5"
+              style={{ color: "var(--text-muted)" }}
+              title={progress.currentItem}
+            >
+              Analyzing: {progress.currentItem}
+            </div>
+          )}
 
           <div className="grid grid-cols-4 gap-3 tabular-nums">
             <div
@@ -173,10 +207,25 @@ export function HomeDropzone() {
             </div>
           </div>
 
-          <p className="text-xs mt-5 flex items-center gap-2" style={{ color: "var(--text-muted)" }}>
-            <ShieldCheck className="w-4 h-4 shrink-0" style={{ color: "var(--keep-fg)" }} />
-            Read-only scan — VisualCleanup never modifies files or downloads cloud stubs until you confirm.
-          </p>
+          <div className="mt-5 flex flex-wrap items-center justify-between gap-2 text-xs">
+            <span className="flex items-center gap-2" style={{ color: "var(--text-muted)" }}>
+              <ShieldCheck className="w-4 h-4 shrink-0" style={{ color: "var(--keep-fg)" }} />
+              Read-only scan — no files modified until you confirm.
+            </span>
+            {progress.awakeLockActive && (
+              <span
+                className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[11px] font-medium border"
+                style={{
+                  background: "var(--keep-bg)",
+                  borderColor: "var(--keep-border)",
+                  color: "var(--keep-fg)",
+                }}
+              >
+                <Coffee className="w-3.5 h-3.5" />
+                System sleep paused while scanning
+              </span>
+            )}
+          </div>
         </div>
       </div>
     );

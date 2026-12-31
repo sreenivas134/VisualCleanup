@@ -1,10 +1,11 @@
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::time::Instant;
 
 use chrono::Utc;
+use image::DynamicImage;
 use rayon::prelude::*;
 
 use crate::cache::{AppCache, CachedFingerprint};
@@ -20,6 +21,7 @@ use crate::models::{
     FolderWaste, MatchKind, MediaCategory, ScanConfig, ScanProgress, ScanResult, ScanStats,
     ScannedFile,
 };
+use crate::power::AwakeGuard;
 use crate::ranker::{assemble_group, score_file, GroupMemberInput};
 use crate::scanner::{read_image_exif, walk_roots};
 use crate::video::{extract_video_keyframes, is_ffmpeg_available, probe_video};
@@ -52,24 +54,93 @@ impl UnionFind {
     }
 }
 
+/// Throttled thread-safe progress + ETA tracker shared across parallel Rayon workers.
+struct ProgressReporter<F>
+where
+    F: Fn(ScanProgress) + Send + Sync,
+{
+    scan_id: String,
+    started_at: Instant,
+    last_emit_ms: AtomicU64,
+    awake_lock_active: bool,
+    emit_fn: F,
+}
+
+impl<F> ProgressReporter<F>
+where
+    F: Fn(ScanProgress) + Send + Sync,
+{
+    fn new(scan_id: String, awake_lock_active: bool, emit_fn: F) -> Self {
+        Self {
+            scan_id,
+            started_at: Instant::now(),
+            last_emit_ms: AtomicU64::new(0),
+            awake_lock_active,
+            emit_fn,
+        }
+    }
+
+    fn emit_now(&self, mut p: ScanProgress) {
+        p.scan_id = self.scan_id.clone();
+        p.awake_lock_active = self.awake_lock_active;
+        let now_ms = self.started_at.elapsed().as_millis() as u64;
+        self.last_emit_ms.store(now_ms, Ordering::Relaxed);
+        (self.emit_fn)(p);
+    }
+
+    fn emit_throttled(&self, mut p: ScanProgress) {
+        let now_ms = self.started_at.elapsed().as_millis() as u64;
+        let prev = self.last_emit_ms.load(Ordering::Relaxed);
+        if now_ms.saturating_sub(prev) < 160 {
+            return;
+        }
+        if self
+            .last_emit_ms
+            .compare_exchange(prev, now_ms, Ordering::Relaxed, Ordering::Relaxed)
+            .is_ok()
+        {
+            p.scan_id = self.scan_id.clone();
+            p.awake_lock_active = self.awake_lock_active;
+            (self.emit_fn)(p);
+        }
+    }
+}
+
+fn compute_eta(phase_start: Instant, done: usize, total: usize) -> (Option<u64>, Option<f64>) {
+    if done == 0 || total == 0 || done >= total {
+        return (None, None);
+    }
+    let elapsed = phase_start.elapsed().as_secs_f64();
+    if elapsed < 0.35 && done < 3 {
+        return (None, None);
+    }
+    let rate = done as f64 / elapsed.max(0.05);
+    let remaining = total.saturating_sub(done) as f64;
+    let eta = (remaining / rate).ceil().max(1.0) as u64;
+    (Some(eta), Some((rate * 10.0).round() / 10.0))
+}
+
 pub fn run_full_scan<F>(
     scan_id: String,
     config: &ScanConfig,
     cache: &AppCache,
     cancel_flag: &Arc<AtomicBool>,
-    mut emit_progress: F,
+    emit_progress: F,
 ) -> ScanResult
 where
-    F: FnMut(ScanProgress) + Send,
+    F: Fn(ScanProgress) + Send + Sync,
 {
     let start = Instant::now();
+    // Prevent macOS/Windows/Linux idle sleep automatically for the duration of the scan
+    let awake_guard = AwakeGuard::acquire("Scanning media library for duplicates");
+    let reporter = ProgressReporter::new(scan_id.clone(), awake_guard.is_active(), emit_progress);
     let ffmpeg_available = is_ffmpeg_available();
 
     // -------------------------------------------------------------------------
     // STAGE 1: Recursive Folder Traversal (with Cloud Stub Guard & Sidecars)
     // -------------------------------------------------------------------------
-    emit_progress(ScanProgress {
-        scan_id: scan_id.clone(),
+    reporter.emit_now(ScanProgress {
+        scan_id: String::new(),
         phase: "walking".to_string(),
         message: "Traversing folders, linking sidecars & checking cloud stubs…".to_string(),
         files_discovered: 0,
@@ -78,11 +149,17 @@ where
         groups_found: 0,
         reclaimable_bytes: 0,
         percent: 2.0,
+        phase_completed: 0,
+        phase_total: 0,
+        eta_seconds: None,
+        items_per_sec: None,
+        current_item: None,
+        awake_lock_active: awake_guard.is_active(),
     });
 
     let walk = walk_roots(config, cancel_flag, |files_count, folders_count| {
-        emit_progress(ScanProgress {
-            scan_id: scan_id.clone(),
+        reporter.emit_throttled(ScanProgress {
+            scan_id: String::new(),
             phase: "walking".to_string(),
             message: format!("Discovered {files_count} files across {folders_count} folders…"),
             files_discovered: files_count,
@@ -90,7 +167,13 @@ where
             folders_scanned: folders_count,
             groups_found: 0,
             reclaimable_bytes: 0,
-            percent: 12.0,
+            percent: 10.0,
+            phase_completed: files_count,
+            phase_total: 0,
+            eta_seconds: None,
+            items_per_sec: None,
+            current_item: None,
+            awake_lock_active: awake_guard.is_active(),
         });
     });
 
@@ -101,8 +184,8 @@ where
     // -------------------------------------------------------------------------
     // STAGE 2: 3-Stage Exact Duplicate Funnel (Size -> Partial -> Full BLAKE3)
     // -------------------------------------------------------------------------
-    emit_progress(ScanProgress {
-        scan_id: scan_id.clone(),
+    reporter.emit_now(ScanProgress {
+        scan_id: String::new(),
         phase: "exact".to_string(),
         message: format!("Checking {total_files} files for exact duplicates…"),
         files_discovered: total_files,
@@ -110,7 +193,13 @@ where
         folders_scanned: walk.folders_scanned,
         groups_found: 0,
         reclaimable_bytes: 0,
-        percent: 20.0,
+        percent: 16.0,
+        phase_completed: 0,
+        phase_total: total_files,
+        eta_seconds: None,
+        items_per_sec: None,
+        current_item: None,
+        awake_lock_active: awake_guard.is_active(),
     });
 
     let mut by_size: HashMap<u64, Vec<usize>> = HashMap::new();
@@ -148,6 +237,10 @@ where
         .flat_map(|g| g.iter().copied())
         .collect();
 
+    let hash_phase_start = Instant::now();
+    let hash_done = AtomicUsize::new(0);
+    let hash_total = full_hash_candidates.len();
+
     let full_hashes: Vec<(usize, Option<String>)> = full_hash_candidates
         .par_iter()
         .map(|&idx| {
@@ -155,13 +248,36 @@ where
                 return (idx, None);
             }
             let f = &files[idx];
-            if let Some(cached) = cache.get_fingerprint(&f.path, f.size, f.mtime_ms) {
+            let res = if let Some(cached) = cache.get_fingerprint(&f.path, f.size, f.mtime_ms) {
                 if cached.full_hash.is_some() {
-                    return (idx, cached.full_hash);
+                    cached.full_hash
+                } else {
+                    full_blake3(Path::new(&f.path))
                 }
-            }
-            let h = full_blake3(Path::new(&f.path));
-            (idx, h)
+            } else {
+                full_blake3(Path::new(&f.path))
+            };
+            let done = hash_done.fetch_add(1, Ordering::Relaxed) + 1;
+            let (eta, rate) = compute_eta(hash_phase_start, done, hash_total);
+            let pct = 16.0 + (done as f64 / hash_total.max(1) as f64) * 14.0;
+            reporter.emit_throttled(ScanProgress {
+                scan_id: String::new(),
+                phase: "exact".to_string(),
+                message: format!("Hashing exact match candidates ({done}/{hash_total})…"),
+                files_discovered: total_files,
+                files_processed: done,
+                folders_scanned: walk.folders_scanned,
+                groups_found: 0,
+                reclaimable_bytes: 0,
+                percent: pct,
+                phase_completed: done,
+                phase_total: hash_total,
+                eta_seconds: eta,
+                items_per_sec: rate,
+                current_item: Some(f.file_name.clone()),
+                awake_lock_active: awake_guard.is_active(),
+            });
+            (idx, res)
         })
         .collect();
 
@@ -180,7 +296,7 @@ where
         .filter(|&i| files[i].category != MediaCategory::Other)
         .collect();
 
-    enrich_media_metadata(&mut files, &exact_media_indices, cache, false, cancel_flag);
+    probe_only_media_metadata(&mut files, &exact_media_indices, cache, cancel_flag, None);
 
     let mut groups: Vec<DuplicateGroup> = Vec::new();
     let mut exact_redundant_indices: HashSet<usize> = HashSet::new();
@@ -207,29 +323,32 @@ where
         groups.push(group);
     }
 
-    // Detect Duplicate Folders (directories whose exact contents are 100% identical)
     let duplicate_folders = detect_duplicate_folders(&files);
 
     let exact_reclaimable: u64 = groups.iter().map(|g| g.reclaimable_bytes).sum();
-    emit_progress(ScanProgress {
-        scan_id: scan_id.clone(),
+    reporter.emit_now(ScanProgress {
+        scan_id: String::new(),
         phase: "perceptual".to_string(),
-        message: format!(
-            "Found {} exact groups. Analyzing sharpness, compressed copies & bursts…",
-            groups.len()
-        ),
+        message: format!("Found {} exact groups. Preparing media analysis…", groups.len()),
         files_discovered: total_files,
         files_processed: exact_media_indices.len(),
         folders_scanned: walk.folders_scanned,
         groups_found: groups.len(),
         reclaimable_bytes: exact_reclaimable,
-        percent: 42.0,
+        percent: 32.0,
+        phase_completed: 0,
+        phase_total: 0,
+        eta_seconds: None,
+        items_per_sec: None,
+        current_item: None,
+        awake_lock_active: awake_guard.is_active(),
     });
 
     // -------------------------------------------------------------------------
-    // STAGE 3 & 4: Perceptual Fingerprinting, Sharpness & SSIM Compression
+    // STAGE 3: Photo Fingerprinting + Sharpness + SSIM Compression
     // -------------------------------------------------------------------------
-    let need_image_analysis = config.include_compressed || config.include_similar || config.scan_clutter;
+    let need_image_analysis =
+        config.include_compressed || config.include_similar || config.scan_clutter;
 
     if need_image_analysis && !cancel_flag.load(Ordering::Relaxed) {
         let image_indices: Vec<usize> = (0..files.len())
@@ -244,47 +363,182 @@ where
             })
             .collect();
 
-        enrich_media_metadata(&mut files, &image_indices, cache, true, cancel_flag);
+        if !image_indices.is_empty() {
+            let img_start = Instant::now();
+            let img_done = AtomicUsize::new(0);
+            let img_total = image_indices.len();
+            let current_groups = groups.len();
+            let current_reclaim: u64 = groups.iter().map(|g| g.reclaimable_bytes).sum();
 
-        if config.include_compressed || config.include_similar {
-            emit_progress(ScanProgress {
-                scan_id: scan_id.clone(),
-                phase: "compression".to_string(),
-                message: format!(
-                    "Clustering {} photos & verifying compressed versions with SSIM…",
-                    image_indices.len()
-                ),
+            fingerprint_images_parallel(
+                &mut files,
+                &image_indices,
+                cache,
+                cancel_flag,
+                |fname| {
+                    let done = img_done.fetch_add(1, Ordering::Relaxed) + 1;
+                    let (eta, rate) = compute_eta(img_start, done, img_total);
+                    let pct = 32.0 + (done as f64 / img_total.max(1) as f64) * 26.0;
+                    reporter.emit_throttled(ScanProgress {
+                        scan_id: String::new(),
+                        phase: "perceptual".to_string(),
+                        message: format!("Analyzing photos & sharpness ({done}/{img_total})…"),
+                        files_discovered: total_files,
+                        files_processed: done,
+                        folders_scanned: walk.folders_scanned,
+                        groups_found: current_groups,
+                        reclaimable_bytes: current_reclaim,
+                        percent: pct,
+                        phase_completed: done,
+                        phase_total: img_total,
+                        eta_seconds: eta,
+                        items_per_sec: rate,
+                        current_item: Some(fname.to_string()),
+                        awake_lock_active: awake_guard.is_active(),
+                    });
+                },
+            );
+
+            if config.include_compressed || config.include_similar {
+                let photo_groups =
+                    cluster_and_verify_images(&files, &image_indices, config, cancel_flag);
+                groups.extend(photo_groups);
+            }
+        }
+
+        // ---------------------------------------------------------------------
+        // STAGE 4: Optimized 2-Phase Video Pipeline
+        //   4a. Fast ffprobe metadata pass (SQLite cached)
+        //   4b. Duration & aspect-ratio pre-filter (skips unique-duration videos!)
+        //   4c. Single-pass raw-gray FFmpeg extraction (-threads 1, ZERO PNG)
+        //       keeping 64×64 frames in memory for instant SSIM (ZERO 2nd ffmpeg!)
+        // ---------------------------------------------------------------------
+        if (config.include_compressed || config.include_similar)
+            && ffmpeg_available
+            && video_indices.len() > 1
+            && !cancel_flag.load(Ordering::Relaxed)
+        {
+            let probe_start = Instant::now();
+            let probe_done = AtomicUsize::new(0);
+            let probe_total = video_indices.len();
+            let current_groups = groups.len();
+            let current_reclaim: u64 = groups.iter().map(|g| g.reclaimable_bytes).sum();
+
+            reporter.emit_now(ScanProgress {
+                scan_id: String::new(),
+                phase: "videos".to_string(),
+                message: format!("Probing {probe_total} video durations & bitrates…"),
                 files_discovered: total_files,
                 files_processed: image_indices.len(),
                 folders_scanned: walk.folders_scanned,
-                groups_found: groups.len(),
-                reclaimable_bytes: groups.iter().map(|g| g.reclaimable_bytes).sum(),
-                percent: 68.0,
+                groups_found: current_groups,
+                reclaimable_bytes: current_reclaim,
+                percent: 62.0,
+                phase_completed: 0,
+                phase_total: probe_total,
+                eta_seconds: None,
+                items_per_sec: None,
+                current_item: None,
+                awake_lock_active: awake_guard.is_active(),
             });
 
-            let photo_groups =
-                cluster_and_verify_images(&files, &image_indices, config, cancel_flag);
-            groups.extend(photo_groups);
+            probe_only_media_metadata(
+                &mut files,
+                &video_indices,
+                cache,
+                cancel_flag,
+                Some(&|fname: &str| {
+                    let done = probe_done.fetch_add(1, Ordering::Relaxed) + 1;
+                    let (eta, rate) = compute_eta(probe_start, done, probe_total);
+                    let pct = 62.0 + (done as f64 / probe_total.max(1) as f64) * 10.0;
+                    reporter.emit_throttled(ScanProgress {
+                        scan_id: String::new(),
+                        phase: "videos".to_string(),
+                        message: format!("Probing video metadata ({done}/{probe_total})…"),
+                        files_discovered: total_files,
+                        files_processed: image_indices.len() + done,
+                        folders_scanned: walk.folders_scanned,
+                        groups_found: current_groups,
+                        reclaimable_bytes: current_reclaim,
+                        percent: pct,
+                        phase_completed: done,
+                        phase_total: probe_total,
+                        eta_seconds: eta,
+                        items_per_sec: rate,
+                        current_item: Some(fname.to_string()),
+                        awake_lock_active: awake_guard.is_active(),
+                    });
+                }),
+            );
 
-            if ffmpeg_available && video_indices.len() > 1 && !cancel_flag.load(Ordering::Relaxed) {
-                emit_progress(ScanProgress {
-                    scan_id: scan_id.clone(),
+            // Duration + aspect ratio pre-filter: ONLY decode keyframes for videos that have
+            // at least one potential partner within ±15s duration & compatible aspect ratio!
+            let candidate_video_indices = filter_video_candidates(&files, &video_indices);
+
+            if candidate_video_indices.len() >= 2 && !cancel_flag.load(Ordering::Relaxed) {
+                let kf_start = Instant::now();
+                let kf_done = AtomicUsize::new(0);
+                let kf_total = candidate_video_indices.len();
+
+                reporter.emit_now(ScanProgress {
+                    scan_id: String::new(),
                     phase: "videos".to_string(),
                     message: format!(
-                        "Analyzing {} videos for compressed & trimmed copies…",
-                        video_indices.len()
+                        "Fingerprinting {kf_total} candidate videos (skipped {} unique-duration clips)…",
+                        video_indices.len().saturating_sub(kf_total)
                     ),
                     files_discovered: total_files,
-                    files_processed: image_indices.len() + video_indices.len(),
+                    files_processed: image_indices.len(),
                     folders_scanned: walk.folders_scanned,
-                    groups_found: groups.len(),
-                    reclaimable_bytes: groups.iter().map(|g| g.reclaimable_bytes).sum(),
-                    percent: 84.0,
+                    groups_found: current_groups,
+                    reclaimable_bytes: current_reclaim,
+                    percent: 72.0,
+                    phase_completed: 0,
+                    phase_total: kf_total,
+                    eta_seconds: None,
+                    items_per_sec: None,
+                    current_item: None,
+                    awake_lock_active: awake_guard.is_active(),
                 });
 
-                enrich_media_metadata(&mut files, &video_indices, cache, true, cancel_flag);
-                let video_groups =
-                    cluster_and_verify_videos(&files, &video_indices, config, cancel_flag);
+                let in_memory_frames = extract_video_fingerprints_parallel(
+                    &mut files,
+                    &candidate_video_indices,
+                    cache,
+                    cancel_flag,
+                    |fname| {
+                        let done = kf_done.fetch_add(1, Ordering::Relaxed) + 1;
+                        let (eta, rate) = compute_eta(kf_start, done, kf_total);
+                        let pct = 72.0 + (done as f64 / kf_total.max(1) as f64) * 22.0;
+                        reporter.emit_throttled(ScanProgress {
+                            scan_id: String::new(),
+                            phase: "videos".to_string(),
+                            message: format!(
+                                "Extracting video keyframes ({done}/{kf_total})…"
+                            ),
+                            files_discovered: total_files,
+                            files_processed: image_indices.len() + done,
+                            folders_scanned: walk.folders_scanned,
+                            groups_found: current_groups,
+                            reclaimable_bytes: current_reclaim,
+                            percent: pct,
+                            phase_completed: done,
+                            phase_total: kf_total,
+                            eta_seconds: eta,
+                            items_per_sec: rate,
+                            current_item: Some(fname.to_string()),
+                            awake_lock_active: awake_guard.is_active(),
+                        });
+                    },
+                );
+
+                let video_groups = cluster_and_verify_videos(
+                    &files,
+                    &candidate_video_indices,
+                    &in_memory_frames,
+                    config,
+                    cancel_flag,
+                );
                 groups.extend(video_groups);
             }
         }
@@ -298,7 +552,6 @@ where
         });
     }
 
-    // Smart Mobile Clutter Finder (Screenshots, Blurry Photos, Space Hogs)
     let clutter_items = if config.scan_clutter && !cancel_flag.load(Ordering::Relaxed) {
         detect_smart_clutter(&files)
     } else {
@@ -404,7 +657,7 @@ where
 
     let _ = cache.save_session(&result);
 
-    emit_progress(ScanProgress {
+    reporter.emit_now(ScanProgress {
         scan_id,
         phase: "complete".to_string(),
         message: "Scan complete".to_string(),
@@ -414,12 +667,314 @@ where
         groups_found: result.groups.len(),
         reclaimable_bytes: total_reclaimable_bytes,
         percent: 100.0,
+        phase_completed: total_files,
+        phase_total: total_files,
+        eta_seconds: Some(0),
+        items_per_sec: None,
+        current_item: None,
+        awake_lock_active: false,
     });
 
+    // Explicitly drop awake_guard here (also happens automatically on return/panic)
+    drop(awake_guard);
     result
 }
 
-/// Identifies subdirectories (with >= 2 files) whose exact file contents are 100% identical.
+/// Returns only videos that share a compatible duration (±15s) and aspect ratio with at least
+/// one other video, avoiding unnecessary FFmpeg decoding on unique-duration videos.
+fn filter_video_candidates(files: &[ScannedFile], video_indices: &[usize]) -> Vec<usize> {
+    let mut candidates = Vec::new();
+    for (i, &idx_a) in video_indices.iter().enumerate() {
+        let fa = &files[idx_a];
+        let Some(da) = fa.meta.duration_sec else {
+            continue;
+        };
+        let has_partner = video_indices.iter().enumerate().any(|(j, &idx_b)| {
+            if i == j {
+                return false;
+            }
+            let fb = &files[idx_b];
+            let Some(db) = fb.meta.duration_sec else {
+                return false;
+            };
+            (da - db).abs() <= 15.0 && aspect_ratio_compatible(fa, fb)
+        });
+        if has_partner {
+            candidates.push(idx_a);
+        }
+    }
+    candidates
+}
+
+/// Fast metadata-only probe (EXIF/dimensions for images, ffprobe for videos) without keyframe decoding.
+fn probe_only_media_metadata(
+    files: &mut [ScannedFile],
+    indices: &[usize],
+    cache: &AppCache,
+    cancel_flag: &Arc<AtomicBool>,
+    on_item: Option<&(dyn Fn(&str) + Send + Sync)>,
+) {
+    let snapshots: Vec<(usize, String, String, u64, i64, MediaCategory, String)> = indices
+        .iter()
+        .map(|&i| {
+            let f = &files[i];
+            (
+                i,
+                f.path.clone(),
+                f.file_name.clone(),
+                f.size,
+                f.mtime_ms,
+                f.category,
+                f.meta.format_label.clone(),
+            )
+        })
+        .collect();
+
+    let results: Vec<(usize, CachedFingerprint)> = snapshots
+        .par_iter()
+        .filter_map(|(idx, path_str, fname, size, mtime_ms, category, fmt_label)| {
+            if cancel_flag.load(Ordering::Relaxed) {
+                return None;
+            }
+            let fp = if let Some(cached) = cache.get_fingerprint(path_str, *size, *mtime_ms) {
+                cached
+            } else {
+                let path = Path::new(path_str);
+                let mut meta = crate::models::MediaMetadata::default();
+                meta.format_label = fmt_label.clone();
+
+                match category {
+                    MediaCategory::Image => {
+                        read_image_exif(path, &mut meta);
+                        if let Ok((w, h)) = image::image_dimensions(path) {
+                            if matches!(meta.orientation, 5 | 6 | 7 | 8) {
+                                meta.width = Some(h);
+                                meta.height = Some(w);
+                            } else {
+                                meta.width = Some(w);
+                                meta.height = Some(h);
+                            }
+                        }
+                    }
+                    MediaCategory::Video => {
+                        if let Some(info) = probe_video(path) {
+                            meta.width = info.width;
+                            meta.height = info.height;
+                            meta.duration_sec = info.duration_sec;
+                            meta.bitrate_bps = info.bitrate_bps;
+                            meta.video_codec = info.video_codec;
+                            meta.fps = info.fps;
+                            meta.date_taken = info.creation_time;
+                            meta.has_exif = meta.date_taken.is_some();
+                        }
+                    }
+                    MediaCategory::Other => {}
+                }
+
+                let new_fp = CachedFingerprint {
+                    full_hash: None,
+                    phash: None,
+                    dhash: None,
+                    video_keyframes: Vec::new(),
+                    meta,
+                };
+                let _ = cache.put_fingerprint(path_str, *size, *mtime_ms, &new_fp);
+                new_fp
+            };
+
+            if let Some(cb) = on_item {
+                cb(fname);
+            }
+            Some((*idx, fp))
+        })
+        .collect();
+
+    for (idx, fp) in results {
+        files[idx].meta = fp.meta;
+        if fp.phash.is_some() {
+            files[idx].phash = fp.phash;
+        }
+        if fp.dhash.is_some() {
+            files[idx].dhash = fp.dhash;
+        }
+        if !fp.video_keyframes.is_empty() {
+            files[idx].video_keyframes = fp.video_keyframes;
+        }
+    }
+}
+
+fn fingerprint_images_parallel<F>(
+    files: &mut [ScannedFile],
+    indices: &[usize],
+    cache: &AppCache,
+    cancel_flag: &Arc<AtomicBool>,
+    on_item: F,
+) where
+    F: Fn(&str) + Send + Sync,
+{
+    let snapshots: Vec<(usize, String, String, u64, i64, String)> = indices
+        .iter()
+        .map(|&i| {
+            let f = &files[i];
+            (
+                i,
+                f.path.clone(),
+                f.file_name.clone(),
+                f.size,
+                f.mtime_ms,
+                f.meta.format_label.clone(),
+            )
+        })
+        .collect();
+
+    let results: Vec<(usize, CachedFingerprint)> = snapshots
+        .par_iter()
+        .filter_map(|(idx, path_str, fname, size, mtime_ms, fmt_label)| {
+            if cancel_flag.load(Ordering::Relaxed) {
+                return None;
+            }
+            let fp = if let Some(cached) = cache.get_fingerprint(path_str, *size, *mtime_ms) {
+                if cached.phash.is_some()
+                    && cached.dhash.is_some()
+                    && cached.meta.sharpness_score.is_some()
+                {
+                    on_item(fname);
+                    return Some((*idx, cached));
+                }
+                cached
+            } else {
+                CachedFingerprint {
+                    full_hash: None,
+                    phash: None,
+                    dhash: None,
+                    video_keyframes: Vec::new(),
+                    meta: crate::models::MediaMetadata {
+                        format_label: fmt_label.clone(),
+                        ..Default::default()
+                    },
+                }
+            };
+
+            let path = Path::new(path_str);
+            let mut meta = fp.meta;
+            read_image_exif(path, &mut meta);
+            if let Ok((w, h)) = image::image_dimensions(path) {
+                if matches!(meta.orientation, 5 | 6 | 7 | 8) {
+                    meta.width = Some(h);
+                    meta.height = Some(w);
+                } else {
+                    meta.width = Some(w);
+                    meta.height = Some(h);
+                }
+            }
+
+            let mut phash = fp.phash;
+            let mut dhash = fp.dhash;
+            if let Some(img) = load_oriented_image(path, meta.orientation) {
+                if meta.width.is_none() {
+                    meta.width = Some(img.width());
+                    meta.height = Some(img.height());
+                }
+                phash = Some(compute_phash(&img));
+                dhash = Some(compute_dhash(&img));
+                meta.sharpness_score = Some(compute_sharpness(&img));
+            }
+
+            let out = CachedFingerprint {
+                full_hash: fp.full_hash,
+                phash,
+                dhash,
+                video_keyframes: Vec::new(),
+                meta,
+            };
+            let _ = cache.put_fingerprint(path_str, *size, *mtime_ms, &out);
+            on_item(fname);
+            Some((*idx, out))
+        })
+        .collect();
+
+    for (idx, fp) in results {
+        files[idx].meta = fp.meta;
+        if fp.phash.is_some() {
+            files[idx].phash = fp.phash;
+        }
+        if fp.dhash.is_some() {
+            files[idx].dhash = fp.dhash;
+        }
+    }
+}
+
+/// Extracts video keyframe hashes in a single FFmpeg pass per candidate video AND returns the
+/// 64×64 grayscale frames in memory so SSIM verification avoids any second FFmpeg pass.
+fn extract_video_fingerprints_parallel<F>(
+    files: &mut [ScannedFile],
+    indices: &[usize],
+    cache: &AppCache,
+    cancel_flag: &Arc<AtomicBool>,
+    on_item: F,
+) -> HashMap<usize, Vec<DynamicImage>>
+where
+    F: Fn(&str) + Send + Sync,
+{
+    let snapshots: Vec<(usize, String, String, u64, i64, f64, crate::models::MediaMetadata, bool)> =
+        indices
+            .iter()
+            .map(|&i| {
+                let f = &files[i];
+                (
+                    i,
+                    f.path.clone(),
+                    f.file_name.clone(),
+                    f.size,
+                    f.mtime_ms,
+                    f.meta.duration_sec.unwrap_or(0.0),
+                    f.meta.clone(),
+                    !f.video_keyframes.is_empty(),
+                )
+            })
+            .collect();
+
+    let results: Vec<(usize, Vec<u64>, Vec<DynamicImage>)> = snapshots
+        .par_iter()
+        .filter_map(
+            |(idx, path_str, fname, size, mtime_ms, dur, meta, already_has_kf)| {
+                if cancel_flag.load(Ordering::Relaxed) {
+                    return None;
+                }
+                if *already_has_kf {
+                    on_item(fname);
+                    return None;
+                }
+                let frames = extract_video_keyframes(Path::new(path_str), *dur);
+                let hashes: Vec<u64> = frames.iter().map(compute_phash).collect();
+                if !hashes.is_empty() {
+                    let fp = CachedFingerprint {
+                        full_hash: None,
+                        phash: None,
+                        dhash: None,
+                        video_keyframes: hashes.clone(),
+                        meta: meta.clone(),
+                    };
+                    let _ = cache.put_fingerprint(path_str, *size, *mtime_ms, &fp);
+                }
+                on_item(fname);
+                Some((*idx, hashes, frames))
+            },
+        )
+        .collect();
+
+    let mut frame_map = HashMap::with_capacity(results.len());
+    for (idx, hashes, frames) in results {
+        if !hashes.is_empty() {
+            files[idx].video_keyframes = hashes;
+        }
+        if !frames.is_empty() {
+            frame_map.insert(idx, frames);
+        }
+    }
+    frame_map
+}
+
 fn detect_duplicate_folders(files: &[ScannedFile]) -> Vec<DuplicateFolderGroup> {
     let mut by_dir: HashMap<String, Vec<&ScannedFile>> = HashMap::new();
     for f in files {
@@ -432,8 +987,6 @@ fn detect_duplicate_folders(files: &[ScannedFile]) -> Vec<DuplicateFolderGroup> 
         }
     }
 
-    // Group directories by their exact content signature (sorted (size, full_hash) pairs).
-    // Only directories where every direct file has a known full_hash can be exact folder twins.
     let mut by_sig: HashMap<String, Vec<(String, String, bool, u64, Vec<String>)>> = HashMap::new();
 
     for (dir_path, dir_files) in by_dir {
@@ -466,7 +1019,6 @@ fn detect_duplicate_folders(files: &[ScannedFile]) -> Vec<DuplicateFolderGroup> 
         if entries.len() < 2 {
             continue;
         }
-        // Pin protected folders first, then shorter paths
         entries.sort_by(|a, b| b.2.cmp(&a.2).then_with(|| a.1.len().cmp(&b.1.len())));
         let folder_bytes = entries[0].3;
         let file_count = entries[0].4.len();
@@ -502,7 +1054,6 @@ fn detect_duplicate_folders(files: &[ScannedFile]) -> Vec<DuplicateFolderGroup> 
     out
 }
 
-/// Surfaces mobile clutter beyond duplicates: Screenshots/Recordings, Blurry Photos, and Top Space Hogs.
 fn detect_smart_clutter(files: &[ScannedFile]) -> Vec<ClutterItem> {
     let mut clutter = Vec::new();
 
@@ -510,7 +1061,6 @@ fn detect_smart_clutter(files: &[ScannedFile]) -> Vec<ClutterItem> {
         let lower_name = f.file_name.to_lowercase();
         let lower_path = f.rel_path.to_lowercase();
 
-        // 1. Screenshots & Screen Recordings
         let is_named_screenshot = lower_name.contains("screenshot")
             || lower_name.contains("screen shot")
             || lower_name.contains("screen_shot")
@@ -558,7 +1108,6 @@ fn detect_smart_clutter(files: &[ScannedFile]) -> Vec<ClutterItem> {
             });
         }
 
-        // 2. Blurry / Out-of-Focus Photos (Laplacian variance < 45.0 on photos >= 200px)
         if f.category == MediaCategory::Image && !is_named_screenshot {
             if let Some(sharp) = f.meta.sharpness_score {
                 let min_dim = f
@@ -589,7 +1138,6 @@ fn detect_smart_clutter(files: &[ScannedFile]) -> Vec<ClutterItem> {
         }
     }
 
-    // 3. Top 50 Space Hogs (largest videos & files >= 10 MB, or top 20 if folder is smaller)
     let mut largest: Vec<&ScannedFile> = files
         .iter()
         .filter(|f| f.size >= 10 * 1024 * 1024)
@@ -625,130 +1173,6 @@ fn detect_smart_clutter(files: &[ScannedFile]) -> Vec<ClutterItem> {
     }
 
     clutter
-}
-
-fn enrich_media_metadata(
-    files: &mut [ScannedFile],
-    indices: &[usize],
-    cache: &AppCache,
-    compute_perceptual: bool,
-    cancel_flag: &Arc<AtomicBool>,
-) {
-    let snapshots: Vec<(usize, String, u64, i64, MediaCategory, String)> = indices
-        .iter()
-        .map(|&i| {
-            let f = &files[i];
-            (
-                i,
-                f.path.clone(),
-                f.size,
-                f.mtime_ms,
-                f.category,
-                f.meta.format_label.clone(),
-            )
-        })
-        .collect();
-
-    let processed = AtomicUsize::new(0);
-    let results: Vec<(usize, CachedFingerprint)> = snapshots
-        .par_iter()
-        .filter_map(|(idx, path_str, size, mtime_ms, category, fmt_label)| {
-            if cancel_flag.load(Ordering::Relaxed) {
-                return None;
-            }
-            processed.fetch_add(1, Ordering::Relaxed);
-
-            if let Some(cached) = cache.get_fingerprint(path_str, *size, *mtime_ms) {
-                let perceptual_ready = match category {
-                    MediaCategory::Image => {
-                        cached.phash.is_some()
-                            && cached.dhash.is_some()
-                            && cached.meta.sharpness_score.is_some()
-                    }
-                    MediaCategory::Video => !cached.video_keyframes.is_empty(),
-                    MediaCategory::Other => true,
-                };
-                if !compute_perceptual || perceptual_ready {
-                    return Some((*idx, cached));
-                }
-            }
-
-            let path = Path::new(path_str);
-            let mut meta = crate::models::MediaMetadata::default();
-            meta.format_label = fmt_label.clone();
-
-            let mut phash = None;
-            let mut dhash = None;
-            let mut video_keyframes = Vec::new();
-
-            match category {
-                MediaCategory::Image => {
-                    read_image_exif(path, &mut meta);
-                    if let Ok((w, h)) = image::image_dimensions(path) {
-                        if matches!(meta.orientation, 5 | 6 | 7 | 8) {
-                            meta.width = Some(h);
-                            meta.height = Some(w);
-                        } else {
-                            meta.width = Some(w);
-                            meta.height = Some(h);
-                        }
-                    }
-                    if compute_perceptual {
-                        if let Some(img) = load_oriented_image(path, meta.orientation) {
-                            if meta.width.is_none() {
-                                meta.width = Some(img.width());
-                                meta.height = Some(img.height());
-                            }
-                            phash = Some(compute_phash(&img));
-                            dhash = Some(compute_dhash(&img));
-                            meta.sharpness_score = Some(compute_sharpness(&img));
-                        }
-                    }
-                }
-                MediaCategory::Video => {
-                    if let Some(info) = probe_video(path) {
-                        meta.width = info.width;
-                        meta.height = info.height;
-                        meta.duration_sec = info.duration_sec;
-                        meta.bitrate_bps = info.bitrate_bps;
-                        meta.video_codec = info.video_codec;
-                        meta.fps = info.fps;
-                        meta.date_taken = info.creation_time;
-                        meta.has_exif = meta.date_taken.is_some();
-                        if compute_perceptual {
-                            let dur = info.duration_sec.unwrap_or(0.0);
-                            let frames = extract_video_keyframes(path, dur);
-                            video_keyframes = frames.iter().map(compute_phash).collect();
-                        }
-                    }
-                }
-                MediaCategory::Other => {}
-            }
-
-            let fp = CachedFingerprint {
-                full_hash: None,
-                phash,
-                dhash,
-                video_keyframes,
-                meta,
-            };
-            let _ = cache.put_fingerprint(path_str, *size, *mtime_ms, &fp);
-            Some((*idx, fp))
-        })
-        .collect();
-
-    for (idx, fp) in results {
-        files[idx].meta = fp.meta;
-        if fp.phash.is_some() {
-            files[idx].phash = fp.phash;
-        }
-        if fp.dhash.is_some() {
-            files[idx].dhash = fp.dhash;
-        }
-        if !fp.video_keyframes.is_empty() {
-            files[idx].video_keyframes = fp.video_keyframes;
-        }
-    }
 }
 
 fn cluster_and_verify_images(
@@ -912,13 +1336,10 @@ fn cluster_and_verify_images(
         .collect()
 }
 
-/// Checks whether `short` video keyframes match a subsequence of `long` video keyframes
-/// (detects trimmed clips where 1–15s were cut off the start or end).
 fn best_subsequence_match(a: &[u64], b: &[u64]) -> (usize, f64) {
     let mut best_matches = 0usize;
     let mut best_avg_dist = 64.0f64;
 
-    // Try aligned offsets (-2..=2) so trimmed start/end clips still align keyframes
     for shift in -2isize..=2isize {
         let mut matched = 0usize;
         let mut dist_sum = 0u32;
@@ -948,6 +1369,7 @@ fn best_subsequence_match(a: &[u64], b: &[u64]) -> (usize, f64) {
 fn cluster_and_verify_videos(
     files: &[ScannedFile],
     video_indices: &[usize],
+    in_memory_frames: &HashMap<usize, Vec<DynamicImage>>,
     config: &ScanConfig,
     cancel_flag: &Arc<AtomicBool>,
 ) -> Vec<DuplicateGroup> {
@@ -975,7 +1397,6 @@ fn cluster_and_verify_videos(
             let fb = &files[valid[b]];
             let db = fb.meta.duration_sec.unwrap_or(0.0);
             let dur_diff = (da - db).abs();
-            // Allow up to 15s difference to catch trimmed clips via subsequence matching
             if dur_diff > 15.0 {
                 continue;
             }
@@ -1002,9 +1423,9 @@ fn cluster_and_verify_videos(
                 best_subsequence_match(&fa.video_keyframes, &fb.video_keyframes)
             };
 
-            let required = if dur_diff <= 1.5 { 3 } else { 3 };
+            let min_required = fa.video_keyframes.len().min(fb.video_keyframes.len()).min(3);
             let max_avg = if dur_diff <= 1.5 { 12.0 } else { 10.0 };
-            if matched >= required && avg_dist <= max_avg {
+            if matched >= min_required && avg_dist <= max_avg {
                 let sim = ((1.0 - avg_dist / 64.0) * 100.0).clamp(0.0, 100.0);
                 uf.union(a, b);
                 pair_sim.insert((valid[a].min(valid[b]), valid[a].max(valid[b])), sim);
@@ -1035,7 +1456,17 @@ fn cluster_and_verify_videos(
             })?;
             let master = &files[master_idx];
             let master_dur = master.meta.duration_sec.unwrap_or(0.0);
-            let master_frames = extract_video_keyframes(Path::new(&master.path), master_dur);
+            // Reuse in-memory 64×64 frames when available (zero second FFmpeg spawn!);
+            // only fall back to FFmpeg when hashes came from SQLite cache on a warm re-scan.
+            let master_frames_owned;
+            let master_frames: &[DynamicImage] = match in_memory_frames.get(&master_idx) {
+                Some(v) => v.as_slice(),
+                None => {
+                    master_frames_owned =
+                        extract_video_keyframes(Path::new(&master.path), master_dur);
+                    master_frames_owned.as_slice()
+                }
+            };
 
             let mut compressed_members = Vec::new();
             let mut similar_members = Vec::new();
@@ -1047,7 +1478,16 @@ fn cluster_and_verify_videos(
                 let cand = &files[idx];
                 let cand_dur = cand.meta.duration_sec.unwrap_or(0.0);
                 let is_trimmed = (master_dur - cand_dur).abs() > 1.5;
-                let cand_frames = extract_video_keyframes(Path::new(&cand.path), cand_dur);
+
+                let cand_frames_owned;
+                let cand_frames: &[DynamicImage] = match in_memory_frames.get(&idx) {
+                    Some(v) => v.as_slice(),
+                    None => {
+                        cand_frames_owned =
+                            extract_video_keyframes(Path::new(&cand.path), cand_dur);
+                        cand_frames_owned.as_slice()
+                    }
+                };
 
                 let avg_ssim = if !master_frames.is_empty() && !cand_frames.is_empty() {
                     if !is_trimmed {
@@ -1057,7 +1497,6 @@ fn cluster_and_verify_videos(
                             .sum();
                         s / n as f64
                     } else {
-                        // Best aligned SSIM across shifted frame windows for trimmed clips
                         let mut best = 0.0f64;
                         for shift in -2isize..=2isize {
                             let mut sum = 0.0;

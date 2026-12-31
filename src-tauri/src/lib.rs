@@ -5,6 +5,7 @@ pub mod engine;
 pub mod hasher;
 pub mod media_protocol;
 pub mod models;
+pub mod power;
 pub mod ranker;
 pub mod scanner;
 pub mod video;
@@ -150,9 +151,12 @@ async fn execute_cleanup(
     request: CleanupRequest,
 ) -> Result<CleanupReport, String> {
     let cache = state.cache.clone();
-    tokio::task::spawn_blocking(move || cleaner::execute_cleanup(&request, &cache))
-        .await
-        .map_err(|e| format!("Cleanup task failed: {e}"))
+    tokio::task::spawn_blocking(move || {
+        let _awake = power::AwakeGuard::acquire("Cleaning duplicate media files");
+        cleaner::execute_cleanup(&request, &cache)
+    })
+    .await
+    .map_err(|e| format!("Cleanup task failed: {e}"))
 }
 
 #[tauri::command]

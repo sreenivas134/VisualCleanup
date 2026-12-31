@@ -21,6 +21,18 @@ export function formatDuration(seconds: number | null): string {
   return `${mins}:${String(secs).padStart(2, "0")}`;
 }
 
+export function formatEta(seconds: number | null | undefined): string {
+  if (seconds == null || !Number.isFinite(seconds)) return "Estimating…";
+  if (seconds <= 1) return "< 1s left";
+  if (seconds < 60) return `~${Math.round(seconds)}s left`;
+  const mins = Math.floor(seconds / 60);
+  const remSecs = Math.round(seconds % 60);
+  if (mins < 60) return `~${mins}m ${remSecs}s left`;
+  const hrs = Math.floor(mins / 60);
+  const remMins = mins % 60;
+  return `~${hrs}h ${remMins}m left`;
+}
+
 export function formatBitrate(bps: number | null): string {
   if (!bps || bps <= 0) return "—";
   const mbps = bps / 1_000_000;

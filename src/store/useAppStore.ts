@@ -285,6 +285,12 @@ export const useAppStore = create<AppStore>((set, get) => ({
         groupsFound: 0,
         reclaimableBytes: 0,
         percent: 1,
+        phaseCompleted: 0,
+        phaseTotal: 0,
+        etaSeconds: null,
+        itemsPerSec: null,
+        currentItem: null,
+        awakeLockActive: true,
       },
       lastCleanupReport: null,
     });
