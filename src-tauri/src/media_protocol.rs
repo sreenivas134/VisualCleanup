@@ -5,7 +5,7 @@ use std::path::Path;
 use std::time::UNIX_EPOCH;
 
 use percent_encoding::percent_decode_str;
-use tauri::http::{header, Request, Response, StatusCode};
+use tauri::http::{header, Method, Request, Response, StatusCode};
 
 use crate::cache::AppCache;
 use crate::video::{decode_with_external_tool, generate_thumbnail};
@@ -60,6 +60,20 @@ pub fn handle_vcmedia_request(
     req: Request<Vec<u8>>,
     cache: &AppCache,
 ) -> Response<Vec<u8>> {
+    if req.method() == Method::OPTIONS {
+        return Response::builder()
+            .status(StatusCode::NO_CONTENT)
+            .header(header::ACCESS_CONTROL_ALLOW_ORIGIN, "*")
+            .header(header::ACCESS_CONTROL_ALLOW_METHODS, "GET, HEAD, OPTIONS")
+            .header(header::ACCESS_CONTROL_ALLOW_HEADERS, "Range, Content-Type")
+            .header(
+                header::ACCESS_CONTROL_EXPOSE_HEADERS,
+                "Content-Range, Accept-Ranges, Content-Length",
+            )
+            .body(Vec::new())
+            .unwrap();
+    }
+
     let uri = req.uri();
     let route = uri.path();
     let query = parse_query(uri.query().unwrap_or(""));
@@ -134,6 +148,21 @@ pub fn handle_vcmedia_request(
 
     let mime = mime_for_ext(&ext);
 
+    if req.method() == Method::HEAD {
+        return Response::builder()
+            .status(StatusCode::OK)
+            .header(header::CONTENT_TYPE, mime)
+            .header(header::ACCEPT_RANGES, "bytes")
+            .header(header::CONTENT_LENGTH, size.to_string())
+            .header(header::ACCESS_CONTROL_ALLOW_ORIGIN, "*")
+            .header(
+                header::ACCESS_CONTROL_EXPOSE_HEADERS,
+                "Content-Range, Accept-Ranges, Content-Length",
+            )
+            .body(Vec::new())
+            .unwrap();
+    }
+
     // Check for HTTP Range header (essential for HTML5 video seeking)
     if let Some(range_hdr) = req.headers().get(header::RANGE).and_then(|v| v.to_str().ok()) {
         if let Some(spec) = range_hdr.strip_prefix("bytes=") {
@@ -166,6 +195,10 @@ pub fn handle_vcmedia_request(
                                     format!("bytes {start}-{requested_end}/{size}"),
                                 )
                                 .header(header::ACCESS_CONTROL_ALLOW_ORIGIN, "*")
+                                .header(
+                                    header::ACCESS_CONTROL_EXPOSE_HEADERS,
+                                    "Content-Range, Accept-Ranges, Content-Length",
+                                )
                                 .body(buf)
                                 .unwrap();
                         }
@@ -183,6 +216,10 @@ pub fn handle_vcmedia_request(
             .header(header::ACCEPT_RANGES, "bytes")
             .header(header::CONTENT_LENGTH, bytes.len().to_string())
             .header(header::ACCESS_CONTROL_ALLOW_ORIGIN, "*")
+            .header(
+                header::ACCESS_CONTROL_EXPOSE_HEADERS,
+                "Content-Range, Accept-Ranges, Content-Length",
+            )
             .body(bytes)
             .unwrap(),
         Err(e) => build_error(StatusCode::INTERNAL_SERVER_ERROR, &e.to_string()),

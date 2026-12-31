@@ -247,6 +247,7 @@ where
         let ignore_junk = config.ignore_system_junk;
 
         let walker = WalkDir::new(&root_path)
+            .parallelism(jwalk::Parallelism::RayonNewPool(2))
             .skip_hidden(false)
             .follow_links(false)
             .process_read_dir(move |_depth, _path, _state, children| {

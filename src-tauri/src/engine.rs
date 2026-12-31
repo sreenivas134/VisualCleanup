@@ -120,6 +120,39 @@ fn compute_eta(phase_start: Instant, done: usize, total: usize) -> (Option<u64>,
     (Some(eta), Some((rate * 10.0).round() / 10.0))
 }
 
+fn build_bounded_pool(threads: usize) -> Option<rayon::ThreadPool> {
+    rayon::ThreadPoolBuilder::new()
+        .num_threads(threads.max(1))
+        .build()
+        .ok()
+}
+
+fn scan_worker_count() -> usize {
+    let cpus = std::thread::available_parallelism()
+        .map(|n| n.get())
+        .unwrap_or(4);
+    // Use ~50% of logical cores (clamped 2..=6) so desktop UI & OS never freeze at 96%+ CPU
+    (cpus / 2).clamp(2, 6)
+}
+
+fn video_worker_count() -> usize {
+    let cpus = std::thread::available_parallelism()
+        .map(|n| n.get())
+        .unwrap_or(4);
+    // Keep concurrent ffmpeg/ffprobe workers conservative (1..=3) to prevent CPU & disk thrashing
+    (cpus / 3).clamp(1, 3)
+}
+
+fn run_in_pool<R: Send, F: FnOnce() -> R + Send>(
+    pool: Option<&rayon::ThreadPool>,
+    f: F,
+) -> R {
+    match pool {
+        Some(p) => p.install(f),
+        None => f(),
+    }
+}
+
 pub fn run_full_scan<F>(
     scan_id: String,
     config: &ScanConfig,
@@ -135,6 +168,8 @@ where
     let awake_guard = AwakeGuard::acquire("Scanning media library for duplicates");
     let reporter = ProgressReporter::new(scan_id.clone(), awake_guard.is_active(), emit_progress);
     let ffmpeg_available = is_ffmpeg_available();
+    let scan_pool = build_bounded_pool(scan_worker_count());
+    let video_pool = build_bounded_pool(video_worker_count());
 
     // -------------------------------------------------------------------------
     // STAGE 1: Recursive Folder Traversal (with Cloud Stub Guard & Sidecars)
@@ -213,16 +248,18 @@ where
         .flat_map(|g| g.iter().copied())
         .collect();
 
-    let partial_hashes: Vec<(usize, Option<String>)> = size_collision_indices
-        .par_iter()
-        .map(|&idx| {
-            if cancel_flag.load(Ordering::Relaxed) {
-                return (idx, None);
-            }
-            let f = &files[idx];
-            (idx, partial_blake3(Path::new(&f.path), f.size))
-        })
-        .collect();
+    let partial_hashes: Vec<(usize, Option<String>)> = run_in_pool(scan_pool.as_ref(), || {
+        size_collision_indices
+            .par_iter()
+            .map(|&idx| {
+                if cancel_flag.load(Ordering::Relaxed) {
+                    return (idx, None);
+                }
+                let f = &files[idx];
+                (idx, partial_blake3(Path::new(&f.path), f.size))
+            })
+            .collect()
+    });
 
     let mut by_partial: HashMap<(u64, String), Vec<usize>> = HashMap::new();
     for (idx, ph_opt) in partial_hashes {
@@ -241,45 +278,47 @@ where
     let hash_done = AtomicUsize::new(0);
     let hash_total = full_hash_candidates.len();
 
-    let full_hashes: Vec<(usize, Option<String>)> = full_hash_candidates
-        .par_iter()
-        .map(|&idx| {
-            if cancel_flag.load(Ordering::Relaxed) {
-                return (idx, None);
-            }
-            let f = &files[idx];
-            let res = if let Some(cached) = cache.get_fingerprint(&f.path, f.size, f.mtime_ms) {
-                if cached.full_hash.is_some() {
-                    cached.full_hash
+    let full_hashes: Vec<(usize, Option<String>)> = run_in_pool(scan_pool.as_ref(), || {
+        full_hash_candidates
+            .par_iter()
+            .map(|&idx| {
+                if cancel_flag.load(Ordering::Relaxed) {
+                    return (idx, None);
+                }
+                let f = &files[idx];
+                let res = if let Some(cached) = cache.get_fingerprint(&f.path, f.size, f.mtime_ms) {
+                    if cached.full_hash.is_some() {
+                        cached.full_hash
+                    } else {
+                        full_blake3(Path::new(&f.path))
+                    }
                 } else {
                     full_blake3(Path::new(&f.path))
-                }
-            } else {
-                full_blake3(Path::new(&f.path))
-            };
-            let done = hash_done.fetch_add(1, Ordering::Relaxed) + 1;
-            let (eta, rate) = compute_eta(hash_phase_start, done, hash_total);
-            let pct = 16.0 + (done as f64 / hash_total.max(1) as f64) * 14.0;
-            reporter.emit_throttled(ScanProgress {
-                scan_id: String::new(),
-                phase: "exact".to_string(),
-                message: format!("Hashing exact match candidates ({done}/{hash_total})…"),
-                files_discovered: total_files,
-                files_processed: done,
-                folders_scanned: walk.folders_scanned,
-                groups_found: 0,
-                reclaimable_bytes: 0,
-                percent: pct,
-                phase_completed: done,
-                phase_total: hash_total,
-                eta_seconds: eta,
-                items_per_sec: rate,
-                current_item: Some(f.file_name.clone()),
-                awake_lock_active: awake_guard.is_active(),
-            });
-            (idx, res)
-        })
-        .collect();
+                };
+                let done = hash_done.fetch_add(1, Ordering::Relaxed) + 1;
+                let (eta, rate) = compute_eta(hash_phase_start, done, hash_total);
+                let pct = 16.0 + (done as f64 / hash_total.max(1) as f64) * 14.0;
+                reporter.emit_throttled(ScanProgress {
+                    scan_id: String::new(),
+                    phase: "exact".to_string(),
+                    message: format!("Hashing exact match candidates ({done}/{hash_total})…"),
+                    files_discovered: total_files,
+                    files_processed: done,
+                    folders_scanned: walk.folders_scanned,
+                    groups_found: 0,
+                    reclaimable_bytes: 0,
+                    percent: pct,
+                    phase_completed: done,
+                    phase_total: hash_total,
+                    eta_seconds: eta,
+                    items_per_sec: rate,
+                    current_item: Some(f.file_name.clone()),
+                    awake_lock_active: awake_guard.is_active(),
+                });
+                (idx, res)
+            })
+            .collect()
+    });
 
     let mut by_full_hash: HashMap<String, Vec<usize>> = HashMap::new();
     for (idx, h_opt) in full_hashes {
@@ -296,7 +335,9 @@ where
         .filter(|&i| files[i].category != MediaCategory::Other)
         .collect();
 
-    probe_only_media_metadata(&mut files, &exact_media_indices, cache, cancel_flag, None);
+    run_in_pool(video_pool.as_ref(), || {
+        probe_only_media_metadata(&mut files, &exact_media_indices, cache, cancel_flag, None);
+    });
 
     let mut groups: Vec<DuplicateGroup> = Vec::new();
     let mut exact_redundant_indices: HashSet<usize> = HashSet::new();
@@ -370,38 +411,41 @@ where
             let current_groups = groups.len();
             let current_reclaim: u64 = groups.iter().map(|g| g.reclaimable_bytes).sum();
 
-            fingerprint_images_parallel(
-                &mut files,
-                &image_indices,
-                cache,
-                cancel_flag,
-                |fname| {
-                    let done = img_done.fetch_add(1, Ordering::Relaxed) + 1;
-                    let (eta, rate) = compute_eta(img_start, done, img_total);
-                    let pct = 32.0 + (done as f64 / img_total.max(1) as f64) * 26.0;
-                    reporter.emit_throttled(ScanProgress {
-                        scan_id: String::new(),
-                        phase: "perceptual".to_string(),
-                        message: format!("Analyzing photos & sharpness ({done}/{img_total})…"),
-                        files_discovered: total_files,
-                        files_processed: done,
-                        folders_scanned: walk.folders_scanned,
-                        groups_found: current_groups,
-                        reclaimable_bytes: current_reclaim,
-                        percent: pct,
-                        phase_completed: done,
-                        phase_total: img_total,
-                        eta_seconds: eta,
-                        items_per_sec: rate,
-                        current_item: Some(fname.to_string()),
-                        awake_lock_active: awake_guard.is_active(),
-                    });
-                },
-            );
+            run_in_pool(scan_pool.as_ref(), || {
+                fingerprint_images_parallel(
+                    &mut files,
+                    &image_indices,
+                    cache,
+                    cancel_flag,
+                    |fname| {
+                        let done = img_done.fetch_add(1, Ordering::Relaxed) + 1;
+                        let (eta, rate) = compute_eta(img_start, done, img_total);
+                        let pct = 32.0 + (done as f64 / img_total.max(1) as f64) * 26.0;
+                        reporter.emit_throttled(ScanProgress {
+                            scan_id: String::new(),
+                            phase: "perceptual".to_string(),
+                            message: format!("Analyzing photos & sharpness ({done}/{img_total})…"),
+                            files_discovered: total_files,
+                            files_processed: done,
+                            folders_scanned: walk.folders_scanned,
+                            groups_found: current_groups,
+                            reclaimable_bytes: current_reclaim,
+                            percent: pct,
+                            phase_completed: done,
+                            phase_total: img_total,
+                            eta_seconds: eta,
+                            items_per_sec: rate,
+                            current_item: Some(fname.to_string()),
+                            awake_lock_active: awake_guard.is_active(),
+                        });
+                    },
+                );
+            });
 
             if config.include_compressed || config.include_similar {
-                let photo_groups =
-                    cluster_and_verify_images(&files, &image_indices, config, cancel_flag);
+                let photo_groups = run_in_pool(scan_pool.as_ref(), || {
+                    cluster_and_verify_images(&files, &image_indices, config, cancel_flag)
+                });
                 groups.extend(photo_groups);
             }
         }
@@ -442,34 +486,36 @@ where
                 awake_lock_active: awake_guard.is_active(),
             });
 
-            probe_only_media_metadata(
-                &mut files,
-                &video_indices,
-                cache,
-                cancel_flag,
-                Some(&|fname: &str| {
-                    let done = probe_done.fetch_add(1, Ordering::Relaxed) + 1;
-                    let (eta, rate) = compute_eta(probe_start, done, probe_total);
-                    let pct = 62.0 + (done as f64 / probe_total.max(1) as f64) * 10.0;
-                    reporter.emit_throttled(ScanProgress {
-                        scan_id: String::new(),
-                        phase: "videos".to_string(),
-                        message: format!("Probing video metadata ({done}/{probe_total})…"),
-                        files_discovered: total_files,
-                        files_processed: image_indices.len() + done,
-                        folders_scanned: walk.folders_scanned,
-                        groups_found: current_groups,
-                        reclaimable_bytes: current_reclaim,
-                        percent: pct,
-                        phase_completed: done,
-                        phase_total: probe_total,
-                        eta_seconds: eta,
-                        items_per_sec: rate,
-                        current_item: Some(fname.to_string()),
-                        awake_lock_active: awake_guard.is_active(),
-                    });
-                }),
-            );
+            run_in_pool(video_pool.as_ref(), || {
+                probe_only_media_metadata(
+                    &mut files,
+                    &video_indices,
+                    cache,
+                    cancel_flag,
+                    Some(&|fname: &str| {
+                        let done = probe_done.fetch_add(1, Ordering::Relaxed) + 1;
+                        let (eta, rate) = compute_eta(probe_start, done, probe_total);
+                        let pct = 62.0 + (done as f64 / probe_total.max(1) as f64) * 10.0;
+                        reporter.emit_throttled(ScanProgress {
+                            scan_id: String::new(),
+                            phase: "videos".to_string(),
+                            message: format!("Probing video metadata ({done}/{probe_total})…"),
+                            files_discovered: total_files,
+                            files_processed: image_indices.len() + done,
+                            folders_scanned: walk.folders_scanned,
+                            groups_found: current_groups,
+                            reclaimable_bytes: current_reclaim,
+                            percent: pct,
+                            phase_completed: done,
+                            phase_total: probe_total,
+                            eta_seconds: eta,
+                            items_per_sec: rate,
+                            current_item: Some(fname.to_string()),
+                            awake_lock_active: awake_guard.is_active(),
+                        });
+                    }),
+                );
+            });
 
             // Duration + aspect ratio pre-filter: ONLY decode keyframes for videos that have
             // at least one potential partner within ±15s duration & compatible aspect ratio!
@@ -501,44 +547,48 @@ where
                     awake_lock_active: awake_guard.is_active(),
                 });
 
-                let in_memory_frames = extract_video_fingerprints_parallel(
-                    &mut files,
-                    &candidate_video_indices,
-                    cache,
-                    cancel_flag,
-                    |fname| {
-                        let done = kf_done.fetch_add(1, Ordering::Relaxed) + 1;
-                        let (eta, rate) = compute_eta(kf_start, done, kf_total);
-                        let pct = 72.0 + (done as f64 / kf_total.max(1) as f64) * 22.0;
-                        reporter.emit_throttled(ScanProgress {
-                            scan_id: String::new(),
-                            phase: "videos".to_string(),
-                            message: format!(
-                                "Extracting video keyframes ({done}/{kf_total})…"
-                            ),
-                            files_discovered: total_files,
-                            files_processed: image_indices.len() + done,
-                            folders_scanned: walk.folders_scanned,
-                            groups_found: current_groups,
-                            reclaimable_bytes: current_reclaim,
-                            percent: pct,
-                            phase_completed: done,
-                            phase_total: kf_total,
-                            eta_seconds: eta,
-                            items_per_sec: rate,
-                            current_item: Some(fname.to_string()),
-                            awake_lock_active: awake_guard.is_active(),
-                        });
-                    },
-                );
+                let in_memory_frames = run_in_pool(video_pool.as_ref(), || {
+                    extract_video_fingerprints_parallel(
+                        &mut files,
+                        &candidate_video_indices,
+                        cache,
+                        cancel_flag,
+                        |fname| {
+                            let done = kf_done.fetch_add(1, Ordering::Relaxed) + 1;
+                            let (eta, rate) = compute_eta(kf_start, done, kf_total);
+                            let pct = 72.0 + (done as f64 / kf_total.max(1) as f64) * 22.0;
+                            reporter.emit_throttled(ScanProgress {
+                                scan_id: String::new(),
+                                phase: "videos".to_string(),
+                                message: format!(
+                                    "Extracting video keyframes ({done}/{kf_total})…"
+                                ),
+                                files_discovered: total_files,
+                                files_processed: image_indices.len() + done,
+                                folders_scanned: walk.folders_scanned,
+                                groups_found: current_groups,
+                                reclaimable_bytes: current_reclaim,
+                                percent: pct,
+                                phase_completed: done,
+                                phase_total: kf_total,
+                                eta_seconds: eta,
+                                items_per_sec: rate,
+                                current_item: Some(fname.to_string()),
+                                awake_lock_active: awake_guard.is_active(),
+                            });
+                        },
+                    )
+                });
 
-                let video_groups = cluster_and_verify_videos(
-                    &files,
-                    &candidate_video_indices,
-                    &in_memory_frames,
-                    config,
-                    cancel_flag,
-                );
+                let video_groups = run_in_pool(video_pool.as_ref(), || {
+                    cluster_and_verify_videos(
+                        &files,
+                        &candidate_video_indices,
+                        &in_memory_frames,
+                        config,
+                        cancel_flag,
+                    )
+                });
                 groups.extend(video_groups);
             }
         }

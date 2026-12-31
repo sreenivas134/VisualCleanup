@@ -1,11 +1,26 @@
 use image::{DynamicImage, GrayImage};
 use serde::Deserialize;
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Command, Stdio};
 use std::sync::OnceLock;
 
 static FFMPEG_BIN: OnceLock<Option<PathBuf>> = OnceLock::new();
 static FFPROBE_BIN: OnceLock<Option<PathBuf>> = OnceLock::new();
+
+/// Creates a background Command that NEVER flashes a visible console window on Windows
+/// (`CREATE_NO_WINDOW`) and runs at `BELOW_NORMAL_PRIORITY_CLASS` so desktop UI stays smooth.
+fn new_hidden_command(program: &Path) -> Command {
+    let mut cmd = Command::new(program);
+    cmd.stdin(Stdio::null());
+    #[cfg(target_os = "windows")]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        const BELOW_NORMAL_PRIORITY_CLASS: u32 = 0x0000_4000;
+        cmd.creation_flags(CREATE_NO_WINDOW | BELOW_NORMAL_PRIORITY_CLASS);
+    }
+    cmd
+}
 
 #[derive(Debug, Clone)]
 pub struct VideoProbeInfo {
@@ -108,7 +123,7 @@ fn parse_fps(raw: &str) -> Option<f64> {
 
 pub fn probe_video(path: &Path) -> Option<VideoProbeInfo> {
     let bin = ffprobe_path()?;
-    let output = Command::new(bin)
+    let output = new_hidden_command(&bin)
         .args([
             "-v",
             "quiet",
@@ -227,7 +242,7 @@ fn run_single_pass_raw_gray(
     fps_filter: Option<f64>,
     max_frames: usize,
 ) -> Vec<DynamicImage> {
-    let mut cmd = Command::new(ffmpeg_bin);
+    let mut cmd = new_hidden_command(ffmpeg_bin);
     cmd.args(["-v", "error", "-nostdin", "-threads", "1"]);
     if nokey_only {
         cmd.args(["-skip_frame", "nokey"]);
@@ -302,7 +317,7 @@ pub fn extract_single_frame(
 ) -> Option<DynamicImage> {
     let scale = format!("scale='min({max_width},iw)':-2");
     let ts_str = format!("{timestamp_sec:.3}");
-    let output = Command::new(ffmpeg_bin)
+    let output = new_hidden_command(ffmpeg_bin)
         .args(["-v", "error", "-nostdin", "-threads", "1", "-ss", &ts_str, "-i"])
         .arg(path)
         .args([
@@ -331,7 +346,7 @@ pub fn extract_single_frame(
 pub fn decode_with_external_tool(path: &Path, max_dim: u32) -> Option<DynamicImage> {
     if let Some(bin) = ffmpeg_path() {
         let scale = format!("scale='min({max_dim},iw)':-2");
-        if let Ok(output) = Command::new(&bin)
+        if let Ok(output) = new_hidden_command(&bin)
             .args(["-v", "error", "-nostdin", "-threads", "1", "-i"])
             .arg(path)
             .args([

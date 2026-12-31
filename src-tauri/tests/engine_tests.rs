@@ -280,6 +280,13 @@ fn parses_vcmedia_query_paths_with_spaces_parens_and_pluses() {
         q2.get("path").map(String::as_str),
         Some("/Users/test/VID_2026 (copy 1).mp4")
     );
+
+    // Windows drive-letter path with backslashes and spaces
+    let q3 = parse_query("path=C%3A%5CUsers%5CAlice%5CVideos%5Cclip%20(1).mp4&video=1");
+    assert_eq!(
+        q3.get("path").map(String::as_str),
+        Some("C:\\Users\\Alice\\Videos\\clip (1).mp4")
+    );
 }
 
 #[test]

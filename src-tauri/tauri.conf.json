@@ -22,7 +22,7 @@
       }
     ],
     "security": {
-      "csp": "default-src 'self'; img-src 'self' data: blob: vcmedia: http://vcmedia.localhost; media-src 'self' blob: vcmedia: http://vcmedia.localhost; style-src 'self' 'unsafe-inline'; script-src 'self' 'unsafe-inline'"
+      "csp": "default-src 'self'; connect-src 'self' vcmedia: http://vcmedia.localhost https://vcmedia.localhost; img-src 'self' data: blob: vcmedia: http://vcmedia.localhost https://vcmedia.localhost; media-src 'self' blob: vcmedia: http://vcmedia.localhost https://vcmedia.localhost; style-src 'self' 'unsafe-inline'; script-src 'self' 'unsafe-inline'"
     }
   },
   "bundle": {

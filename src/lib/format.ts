@@ -88,6 +88,14 @@ export function shortFolderName(path: string): string {
   return parts[parts.length - 1] || normalized;
 }
 
+function mediaProtocolOrigin(): string {
+  // Tauri v2 maps custom URI schemes to `http://<scheme>.localhost` on Windows (WebView2)
+  // and Android, while macOS & Linux (WebKit) use `<scheme>://localhost`.
+  const isWindows =
+    typeof navigator !== "undefined" && /Windows/i.test(navigator.userAgent);
+  return isWindows ? "http://vcmedia.localhost" : "vcmedia://localhost";
+}
+
 /** Custom Tauri vcmedia:// protocol URL for cached JPEG thumbnails */
 export function buildThumbUrl(item: DuplicateItem): string {
   const parts = [
@@ -98,10 +106,10 @@ export function buildThumbUrl(item: DuplicateItem): string {
   if (item.meta.durationSec != null) {
     parts.push(`dur=${encodeURIComponent(String(item.meta.durationSec))}`);
   }
-  return `vcmedia://localhost/thumb?${parts.join("&")}`;
+  return `${mediaProtocolOrigin()}/thumb?${parts.join("&")}`;
 }
 
 /** Custom Tauri vcmedia:// protocol URL for full-res images & HTTP-Range videos */
 export function buildMediaUrl(path: string): string {
-  return `vcmedia://localhost/file?path=${encodeURIComponent(path)}`;
+  return `${mediaProtocolOrigin()}/file?path=${encodeURIComponent(path)}`;
 }
