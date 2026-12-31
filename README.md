@@ -42,6 +42,11 @@ pnpm tauri:build
 pnpm build:dmg
 ```
 
+#### Automated Windows `.exe`, macOS `.dmg` & Linux Builds (GitHub Actions)
+Push this repo to GitHub and either:
+- Open the **Actions** tab → **Build Cross-Platform Installers** → **Run workflow** to download `VisualCleanup-windows-x64` (NSIS `.exe` installer, `.msi`, and portable `visual-cleanup.exe`), `VisualCleanup-macos-arm64` (`.dmg`), and `VisualCleanup-linux-x64` (`.deb` / `.AppImage`) directly from Artifacts; or
+- Push a version tag (e.g., `git tag v0.1.0 && git push origin v0.1.0`) to create a draft GitHub Release with all installers attached.
+
 ### Run Backend Tests
 
 ```sh
