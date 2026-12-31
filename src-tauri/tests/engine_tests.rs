@@ -164,6 +164,11 @@ fn detects_exact_and_compressed_and_quarantines_safely() {
     assert_eq!(guard_report.succeeded, 0);
     assert_eq!(guard_report.failed, 1);
     assert!(doc_copy.exists(), "Modified file must not be deleted");
+
+    // Verify saved session can be deleted individually
+    assert_eq!(cache.list_sessions().unwrap().len(), 1);
+    cache.delete_session("test-scan").unwrap();
+    assert!(cache.list_sessions().unwrap().is_empty());
 }
 
 #[test]

@@ -227,6 +227,15 @@ impl AppCache {
         }
     }
 
+    pub fn delete_session(&self, scan_id: &str) -> Result<()> {
+        let conn = self.conn.lock().map_err(|e| anyhow::anyhow!("{e}"))?;
+        conn.execute(
+            "DELETE FROM scan_sessions WHERE scan_id = ?1",
+            params![scan_id],
+        )?;
+        Ok(())
+    }
+
     pub fn record_quarantine_batch(
         &self,
         batch_id: &str,

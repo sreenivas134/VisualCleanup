@@ -33,6 +33,7 @@ export function HomeDropzone() {
     runScan,
     cancelScan,
     openSavedSession,
+    removeSavedSession,
     setActiveBucket,
   } = useAppStore();
 
@@ -393,37 +394,57 @@ export function HomeDropzone() {
               Recent Sessions (Instant Resume)
             </div>
             <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
-              {savedSessions.slice(0, 4).map((sess) => (
-                <button
-                  key={sess.scanId}
-                  type="button"
-                  onClick={() => openSavedSession(sess.scanId)}
-                  className="text-left p-4 rounded-xl border transition-colors cursor-pointer flex items-center justify-between gap-3 hover:opacity-95"
-                  style={{
-                    background: "var(--bg-surface)",
-                    borderColor: "var(--border-subtle)",
-                  }}
-                >
-                  <div className="min-w-0">
-                    <div className="text-sm font-medium truncate">
-                      {sess.roots.map(shortFolderName).join(" + ")}
-                    </div>
-                    <div className="text-xs mt-0.5 flex items-center gap-2" style={{ color: "var(--text-secondary)" }}>
-                      <span>{formatRelativeIso(sess.createdAt)}</span>
-                      <span>·</span>
-                      <span className="tabular-nums">{sess.totalGroups} groups</span>
-                    </div>
+              {savedSessions.map((sess) => {
+                const label = sess.roots.map(shortFolderName).join(" + ");
+                return (
+                  <div
+                    key={sess.scanId}
+                    className="group rounded-xl border transition-colors flex items-stretch overflow-hidden"
+                    style={{
+                      background: "var(--bg-surface)",
+                      borderColor: "var(--border-subtle)",
+                    }}
+                  >
+                    <button
+                      type="button"
+                      onClick={() => openSavedSession(sess.scanId)}
+                      className="flex-1 min-w-0 text-left p-4 cursor-pointer flex items-center justify-between gap-3 hover:opacity-90"
+                    >
+                      <div className="min-w-0">
+                        <div className="text-sm font-medium truncate" title={sess.roots.join("\n")}>
+                          {label}
+                        </div>
+                        <div className="text-xs mt-0.5 flex items-center gap-2" style={{ color: "var(--text-secondary)" }}>
+                          <span>{formatRelativeIso(sess.createdAt)}</span>
+                          <span>·</span>
+                          <span className="tabular-nums">{sess.totalGroups} groups</span>
+                        </div>
+                      </div>
+                      <div className="text-right shrink-0">
+                        <div className="text-sm font-semibold tabular-nums" style={{ color: "var(--keep-fg)" }}>
+                          {formatBytes(sess.reclaimableBytes)}
+                        </div>
+                        <div className="text-[11px]" style={{ color: "var(--text-muted)" }}>
+                          reclaimable
+                        </div>
+                      </div>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => removeSavedSession(sess.scanId)}
+                      aria-label={`Remove saved session ${label}`}
+                      title="Remove from recent sessions"
+                      className="px-3 border-l flex items-center justify-center cursor-pointer transition-colors hover:opacity-100 opacity-65"
+                      style={{
+                        borderColor: "var(--border-subtle)",
+                        color: "var(--text-secondary)",
+                      }}
+                    >
+                      <X className="w-4 h-4" />
+                    </button>
                   </div>
-                  <div className="text-right shrink-0">
-                    <div className="text-sm font-semibold tabular-nums" style={{ color: "var(--keep-fg)" }}>
-                      {formatBytes(sess.reclaimableBytes)}
-                    </div>
-                    <div className="text-[11px]" style={{ color: "var(--text-muted)" }}>
-                      reclaimable
-                    </div>
-                  </div>
-                </button>
-              ))}
+                );
+              })}
             </div>
           </div>
         )}

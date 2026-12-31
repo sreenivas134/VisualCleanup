@@ -62,6 +62,7 @@ interface AppStore {
   runScan: () => Promise<void>;
   cancelScan: () => Promise<void>;
   openSavedSession: (scanId: string) => Promise<void>;
+  removeSavedSession: (scanId: string) => Promise<void>;
   resetToHome: () => void;
 
   setActiveBucket: (bucket: ActiveBucket) => void;
@@ -261,6 +262,17 @@ export const useAppStore = create<AppStore>((set, get) => ({
         searchQuery: "",
         focusedGroupId: firstGroup?.id ?? null,
         focusedItemId: firstGroup?.items[0]?.id ?? null,
+      }));
+    } catch (e) {
+      set({ error: String(e) });
+    }
+  },
+
+  removeSavedSession: async (scanId) => {
+    try {
+      await api.deleteSavedSession(scanId);
+      set((s) => ({
+        savedSessions: s.savedSessions.filter((sess) => sess.scanId !== scanId),
       }));
     } catch (e) {
       set({ error: String(e) });

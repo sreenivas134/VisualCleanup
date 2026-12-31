@@ -87,6 +87,17 @@ fn load_saved_session(
 }
 
 #[tauri::command]
+fn delete_saved_session(
+    state: State<'_, AppState>,
+    scan_id: String,
+) -> Result<(), String> {
+    state
+        .cache
+        .delete_session(&scan_id)
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
 fn compute_smart_selection(
     groups: Vec<DuplicateGroup>,
     rule: SmartRule,
@@ -227,6 +238,7 @@ pub fn run() {
             cancel_scan,
             list_saved_sessions,
             load_saved_session,
+            delete_saved_session,
             compute_smart_selection,
             execute_cleanup,
             list_quarantine_batches,

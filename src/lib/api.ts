@@ -51,6 +51,8 @@ export const api = {
   listSavedSessions: () => invoke<SavedSessionSummary[]>("list_saved_sessions"),
   loadSavedSession: (scanId: string) =>
     invoke<ScanResult | null>("load_saved_session", { scanId }),
+  deleteSavedSession: (scanId: string) =>
+    invoke<void>("delete_saved_session", { scanId }),
   computeSmartSelection: (groups: DuplicateGroup[], rule: SmartRule) =>
     invoke<[string, string][]>("compute_smart_selection", { groups, rule }),
   executeCleanup: (request: CleanupRequest) =>
