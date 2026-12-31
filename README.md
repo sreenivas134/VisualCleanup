@@ -35,11 +35,11 @@ pnpm tauri dev
 ### Build Cross-Platform Production Installers
 
 ```sh
-# macOS (reliable DMG build without Finder AppleScript automation prompts)
-pnpm build:dmg
+# macOS / cross-platform (passes CI=true so Tauri skips Finder AppleScript automation)
+pnpm tauri:build
 
-# Windows / Linux (or full Tauri bundle)
-pnpm tauri build
+# Or use the standalone hdiutil DMG script on macOS
+pnpm build:dmg
 ```
 
 ### Run Backend Tests
